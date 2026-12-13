@@ -24,7 +24,7 @@ function GitNotes:init()
     local settings_dir = DataStorage:getSettingsDir()
     local default_notes_dir = DataStorage:getDataDir() .. "/gitnotes/notes"
     if Device:isPocketBook() then
-        default_notes_dir = "/mnt/ext1/.gitnotes"
+        default_notes_dir = "/mnt/ext1/gitnotes"
     end
     self.config = Config.new({
         settings = LuaSettings:open(settings_dir .. "/gitnotes.lua"),
