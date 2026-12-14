@@ -16,7 +16,7 @@ end
 
 describe("plan.build", function()
     it("downloads everything on the first sync without asking", function()
-        local note, picture = entry("Note.md", "aaaa"), entry("img/схема.png", "bbbb")
+        local note, picture = entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb")
 
         assert.are.same({
             actions = {
@@ -31,8 +31,8 @@ describe("plan.build", function()
         assert.are.same(
             { actions = {}, confirm = false },
             Plan.build(
-                { entry("Note.md", "aaaa"), entry("img/схема.png", "bbbb") },
-                manifest({ ["Note.md"] = "aaaa", ["img/схема.png"] = "bbbb" }),
+                { entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb") },
+                manifest({ ["Note.md"] = "aaaa", ["img/diagram.png"] = "bbbb" }),
                 SOURCE,
                 present
             )
@@ -40,7 +40,7 @@ describe("plan.build", function()
     end)
 
     it("downloads a new file and hands over the same entry", function()
-        local note, added = entry("Note.md", "aaaa"), entry("Новая.md", "cccc")
+        local note, added = entry("Note.md", "aaaa"), entry("New.md", "cccc")
 
         local plan = Plan.build({ note, added }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present)
 
@@ -58,16 +58,16 @@ describe("plan.build", function()
     end)
 
     it("downloads a file again when its local copy is gone", function()
-        local note, picture = entry("Note.md", "aaaa"), entry("img/схема.png", "bbbb")
+        local note, picture = entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb")
         local function onDisk(path)
-            return path == "img/схема.png"
+            return path == "img/diagram.png"
         end
 
         assert.are.same(
             { actions = { { kind = "download", entry = note } }, confirm = false },
             Plan.build(
                 { note, picture },
-                manifest({ ["Note.md"] = "aaaa", ["img/схема.png"] = "bbbb" }),
+                manifest({ ["Note.md"] = "aaaa", ["img/diagram.png"] = "bbbb" }),
                 SOURCE,
                 onDisk
             )
@@ -76,10 +76,10 @@ describe("plan.build", function()
 
     it("deletes a file that is gone from the repository", function()
         assert.are.same(
-            { actions = { { kind = "delete", path = "Старая.md" } }, confirm = false },
+            { actions = { { kind = "delete", path = "Old.md" } }, confirm = false },
             Plan.build(
                 { entry("Note.md", "aaaa") },
-                manifest({ ["Note.md"] = "aaaa", ["Старая.md"] = "eeee" }),
+                manifest({ ["Note.md"] = "aaaa", ["Old.md"] = "eeee" }),
                 SOURCE,
                 present
             )
@@ -87,7 +87,7 @@ describe("plan.build", function()
     end)
 
     it("deletes the old name and downloads the new one after a rename", function()
-        local renamed = entry("Заметка.md", "aaaa")
+        local renamed = entry("Memo.md", "aaaa")
 
         assert.are.same({
             actions = {
@@ -111,43 +111,43 @@ describe("plan.build", function()
     end)
 
     it("puts every deletion first and orders each group by path byte by byte", function()
-        local lower, cyrillic, upper = entry("b.md", "1111"), entry("Ярлык.png", "2222"), entry("B.md", "3333")
+        local lower, accented, upper = entry("b.md", "1111"), entry("Étiquette.png", "2222"), entry("B.md", "3333")
 
         assert.are.same(
             {
                 actions = {
                     { kind = "delete", path = "A/x.md" },
                     { kind = "delete", path = "Note.md" },
+                    { kind = "delete", path = "Old.md" },
+                    { kind = "delete", path = "Work/Plan.md" },
                     { kind = "delete", path = "Z.md" },
                     { kind = "delete", path = "a.md" },
                     { kind = "delete", path = "b/c.png" },
-                    { kind = "delete", path = "img/схема.png" },
+                    { kind = "delete", path = "img/diagram.png" },
                     { kind = "delete", path = "z.md" },
-                    { kind = "delete", path = "Работа/План.md" },
-                    { kind = "delete", path = "Старая.md" },
-                    { kind = "delete", path = "Ярлык.md" },
-                    { kind = "delete", path = "я.md" },
-                    { kind = "delete", path = "ёж.png" },
+                    { kind = "delete", path = "Étiquette.md" },
+                    { kind = "delete", path = "é.md" },
+                    { kind = "delete", path = "ω.png" },
                     { kind = "download", entry = upper },
                     { kind = "download", entry = lower },
-                    { kind = "download", entry = cyrillic },
+                    { kind = "download", entry = accented },
                 },
                 confirm = false,
             },
             Plan.build(
-                { cyrillic, lower, upper },
+                { accented, lower, upper },
                 manifest({
-                    ["ёж.png"] = "4444",
-                    ["я.md"] = "5555",
-                    ["Ярлык.md"] = "6666",
+                    ["ω.png"] = "4444",
+                    ["é.md"] = "5555",
+                    ["Étiquette.md"] = "6666",
                     ["z.md"] = "7777",
                     ["b/c.png"] = "8888",
                     ["a.md"] = "9999",
                     ["Z.md"] = "aaaa",
                     ["A/x.md"] = "bbbb",
-                    ["Старая.md"] = "cccc",
-                    ["img/схема.png"] = "dddd",
-                    ["Работа/План.md"] = "eeee",
+                    ["Old.md"] = "cccc",
+                    ["img/diagram.png"] = "dddd",
+                    ["Work/Plan.md"] = "eeee",
                     ["Note.md"] = "ffff",
                 }),
                 SOURCE,
@@ -157,22 +157,22 @@ describe("plan.build", function()
     end)
 
     it("starts from scratch and asks first when the repository is another one", function()
-        local note, added = entry("Note.md", "aaaa"), entry("Новая.md", "cccc")
+        local note, added = entry("Note.md", "aaaa"), entry("New.md", "cccc")
 
         assert.are.same(
             {
                 actions = {
                     { kind = "delete", path = "Note.md" },
-                    { kind = "delete", path = "Старая.md" },
-                    { kind = "download", entry = note },
+                    { kind = "delete", path = "Old.md" },
                     { kind = "download", entry = added },
+                    { kind = "download", entry = note },
                 },
                 confirm = true,
             },
             Plan.build({ note, added }, {
                 repo = "artengin/old",
                 branch = "main",
-                files = { ["Note.md"] = "aaaa", ["Старая.md"] = "eeee" },
+                files = { ["Note.md"] = "aaaa", ["Old.md"] = "eeee" },
             }, SOURCE, present)
         )
     end)
