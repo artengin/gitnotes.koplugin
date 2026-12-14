@@ -1,7 +1,5 @@
 local Paths = {}
 
-local FULLWIDTH_NUMBER_SIGN = "\239\188\131"
-local NOTE_EXTENSION = "%.[Mm][Dd]$"
 local SYMLINK_MODE = "120000"
 local MAX_SIZE = 100 * 1024 * 1024
 local MAX_NAME_BYTES = 255
@@ -21,15 +19,6 @@ local EXTENSIONS = {
     html = true,
     xhtml = true,
 }
-
-function Paths.target(path)
-    local page, source = path, nil
-    if path:match(NOTE_EXTENSION) then
-        page = path:gsub(NOTE_EXTENSION, ".html")
-        source = ".source/" .. path
-    end
-    return (page:gsub("#", FULLWIDTH_NUMBER_SIGN)), source
-end
 
 local function segments(path)
     local result = {}
@@ -63,10 +52,6 @@ local function isLongSegment(segment)
     return #segment > MAX_NAME_BYTES
 end
 
-local function isTooLongOnReader(path)
-    return anySegment((Paths.target(path)), isLongSegment)
-end
-
 local function extension(path)
     return (path:match("%.([^./]+)$") or ""):lower()
 end
@@ -81,7 +66,7 @@ local function rejection(entry)
         reason = "hidden"
     elseif anySegment(entry.path, isFatUnsafeSegment) then
         reason = "fat"
-    elseif isTooLongOnReader(entry.path) then
+    elseif anySegment(entry.path, isLongSegment) then
         reason = "long"
     elseif not EXTENSIONS[extension(entry.path)] then
         reason = "extension"
@@ -110,21 +95,8 @@ local function folded(path)
     return (path:gsub("[A-Z]", string.lower):gsub("\208[\129\144-\175]", cyrillicLower))
 end
 
-local function isNote(path)
-    return path:match(NOTE_EXTENSION) ~= nil
-end
-
 local function byPath(a, b)
     return a.path < b.path
-end
-
-local function byClaimOrder(a, b)
-    local aNote, bNote = isNote(a.path), isNote(b.path)
-    local result = aNote
-    if aNote == bNote then
-        result = byPath(a, b)
-    end
-    return result
 end
 
 function Paths.select(entries)
@@ -139,18 +111,17 @@ function Paths.select(entries)
             end
         end
     end
-    table.sort(candidates, byClaimOrder)
+    table.sort(candidates, byPath)
     local claimed = {}
     for _, entry in ipairs(candidates) do
-        local page = folded((Paths.target(entry.path)))
-        if claimed[page] then
+        local name = folded(entry.path)
+        if claimed[name] then
             table.insert(skipped, { path = entry.path, reason = "conflict" })
         else
-            claimed[page] = true
+            claimed[name] = true
             table.insert(selected, entry)
         end
     end
-    table.sort(selected, byPath)
     table.sort(skipped, byPath)
     return selected, skipped
 end

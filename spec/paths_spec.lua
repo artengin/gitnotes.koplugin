@@ -16,40 +16,6 @@ local function selectedPaths(selected)
     return result
 end
 
-describe("paths.target", function()
-    it("turns a note into a page and keeps its source under .source", function()
-        assert.are.same(
-            { "Работа/План.html", ".source/Работа/План.md" },
-            { Paths.target("Работа/План.md") }
-        )
-    end)
-
-    it("keeps another file where it is, without a source", function()
-        local page, source = Paths.target("img/схема.png")
-
-        assert.are.equal("img/схема.png", page)
-        assert.is_nil(source)
-    end)
-
-    it("replaces the number sign in the page name and keeps the source as in the repository", function()
-        assert.are.same(
-            { "C＃ заметки.html", ".source/C# заметки.md" },
-            { Paths.target("C# заметки.md") }
-        )
-    end)
-
-    it("replaces the number sign in folders too", function()
-        local page, source = Paths.target("#inbox/C#.png")
-
-        assert.are.equal("＃inbox/C＃.png", page)
-        assert.is_nil(source)
-    end)
-
-    it("recognizes a note by its extension in any case", function()
-        assert.are.same({ "Note.html", ".source/Note.MD" }, { Paths.target("Note.MD") })
-    end)
-end)
-
 describe("paths.select", function()
     it("selects files sorted by path and silently ignores folders and submodules", function()
         local selected, skipped = Paths.select({
@@ -143,19 +109,33 @@ describe("paths.select", function()
         }, skipped)
     end)
 
-    it("skips a name longer than 255 bytes on the reader", function()
+    it("skips a path with a file or folder name longer than 255 bytes", function()
         local selected, skipped = Paths.select({
             blob(string.rep("я", 126) .. ".md"),
-            blob(string.rep("я", 125) .. ".md"),
-            blob(string.rep("a", 256) .. "/x.png"),
-            blob(string.rep("#", 84) .. ".png"),
+            blob(string.rep("я", 126) .. "a.md"),
+            blob(string.rep("#", 251) .. ".png"),
+            blob(string.rep("#", 252) .. ".png"),
+            blob(string.rep("a", 255) .. "/x.png"),
+            blob(string.rep("b", 256) .. "/x.png"),
+            blob("Папка/" .. string.rep("c", 252) .. ".md"),
+            blob("Папка/" .. string.rep("d", 253) .. ".md"),
+            blob("a/" .. string.rep("l", 255) .. "/x.md"),
+            blob("a/" .. string.rep("m", 256) .. "/x.md"),
         })
 
-        assert.are.same({ string.rep("я", 125) .. ".md" }, selectedPaths(selected))
         assert.are.same({
-            { path = string.rep("#", 84) .. ".png", reason = "long" },
-            { path = string.rep("a", 256) .. "/x.png", reason = "long" },
-            { path = string.rep("я", 126) .. ".md", reason = "long" },
+            string.rep("#", 251) .. ".png",
+            "a/" .. string.rep("l", 255) .. "/x.md",
+            string.rep("a", 255) .. "/x.png",
+            "Папка/" .. string.rep("c", 252) .. ".md",
+            string.rep("я", 126) .. ".md",
+        }, selectedPaths(selected))
+        assert.are.same({
+            { path = string.rep("#", 252) .. ".png", reason = "long" },
+            { path = "a/" .. string.rep("m", 256) .. "/x.md", reason = "long" },
+            { path = string.rep("b", 256) .. "/x.png", reason = "long" },
+            { path = "Папка/" .. string.rep("d", 253) .. ".md", reason = "long" },
+            { path = string.rep("я", 126) .. "a.md", reason = "long" },
         }, skipped)
     end)
 
@@ -227,24 +207,28 @@ describe("paths.select", function()
         assert.are.same({ { path = "big.pdf", reason = "size" } }, skipped)
     end)
 
-    it("skips an HTML file whose name the page of a note takes", function()
+    it("keeps an HTML file next to a note with the same name", function()
         local selected, skipped = Paths.select({
-            blob("План.html"),
-            blob("План.md"),
+            blob("Работа/План.html"),
+            blob("Работа/План.md"),
         })
 
-        assert.are.same({ "План.md" }, selectedPaths(selected))
-        assert.are.same({ { path = "План.html", reason = "conflict" } }, skipped)
+        assert.are.same({ "Работа/План.html", "Работа/План.md" }, selectedPaths(selected))
+        assert.are.same({}, skipped)
     end)
 
-    it("keeps the first of two notes whose names differ only in Latin case", function()
+    it("keeps the first by path of notes whose names differ only in Latin case, whatever the input order", function()
         local selected, skipped = Paths.select({
             blob("note.md"),
+            blob("NOTE.md"),
             blob("Note.md"),
         })
 
-        assert.are.same({ "Note.md" }, selectedPaths(selected))
-        assert.are.same({ { path = "note.md", reason = "conflict" } }, skipped)
+        assert.are.same({ "NOTE.md" }, selectedPaths(selected))
+        assert.are.same({
+            { path = "Note.md", reason = "conflict" },
+            { path = "note.md", reason = "conflict" },
+        }, skipped)
     end)
 
     it("compares Cyrillic names without case, the letter Ё included", function()
@@ -295,14 +279,14 @@ describe("paths.select", function()
         assert.are.same({ { path = "work/A.md", reason = "conflict" } }, skipped)
     end)
 
-    it("skips a note whose page name matches another note once the number sign is replaced", function()
+    it("keeps a note with the number sign next to one with the fullwidth number sign", function()
         local selected, skipped = Paths.select({
-            blob("C＃.md"),
+            blob("C\239\188\131.md"),
             blob("C#.md"),
         })
 
-        assert.are.same({ "C#.md" }, selectedPaths(selected))
-        assert.are.same({ { path = "C＃.md", reason = "conflict" } }, skipped)
+        assert.are.same({ "C#.md", "C\239\188\131.md" }, selectedPaths(selected))
+        assert.are.same({}, skipped)
     end)
 
     it("gives the first broken rule as the reason", function()
@@ -331,13 +315,23 @@ describe("paths.select", function()
         }, skipped)
     end)
 
+    it("gives the broken rule rather than conflict to a file whose name is taken", function()
+        local selected, skipped = Paths.select({
+            blob("Note.md"),
+            blob("note.md", 104857601),
+        })
+
+        assert.are.same({ "Note.md" }, selectedPaths(selected))
+        assert.are.same({ { path = "note.md", reason = "size" } }, skipped)
+    end)
+
     it("lets a skipped file leave its name to another one", function()
         local selected, skipped = Paths.select({
             blob("План.md", 104857601),
-            blob("План.html"),
+            blob("план.md"),
         })
 
-        assert.are.same({ "План.html" }, selectedPaths(selected))
+        assert.are.same({ "план.md" }, selectedPaths(selected))
         assert.are.same({ { path = "План.md", reason = "size" } }, skipped)
     end)
 end)
