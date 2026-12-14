@@ -1,5 +1,3 @@
-local Paths = require("gitnotes/paths")
-
 local Vault = {}
 Vault.__index = Vault
 
@@ -43,6 +41,10 @@ local RESERVED = {
     [","] = true,
     ["#"] = true,
 }
+
+local function folded(lower, text)
+    return (lower(text):gsub("\207\130", "\207\131"))
+end
 
 local function basename(path)
     return path:match("[^/]*$")
@@ -159,8 +161,8 @@ local function pick(candidates, key, dir, rooted)
     return found
 end
 
-local function search(byName, from, target)
-    local key = Paths.fold(target)
+local function search(byName, lower, from, target)
+    local key = folded(lower, target)
     local candidates
     if basename(key):find(".", 1, true) then
         candidates = byName[basename(key)]
@@ -171,7 +173,7 @@ local function search(byName, from, target)
     end
     local found
     if candidates then
-        found = pick(candidates, key, Paths.fold(dirname(from)), startsWith(target, "/"))
+        found = pick(candidates, key, folded(lower, dirname(from)), startsWith(target, "/"))
     end
     return found and found.path
 end
@@ -217,16 +219,16 @@ local function trimmed(text)
     return text
 end
 
-function Vault.new(paths)
+function Vault.new(paths, lower)
     local files, byName = {}, {}
     for _, path in ipairs(paths) do
-        local folded = Paths.fold(path)
-        local name = basename(folded)
+        local key = folded(lower, path)
+        local name = basename(key)
         files[path] = true
         byName[name] = byName[name] or {}
-        table.insert(byName[name], { path = path, folded = folded })
+        table.insert(byName[name], { path = path, folded = key })
     end
-    return setmetatable({ files = files, byName = byName }, Vault)
+    return setmetatable({ files = files, byName = byName, lower = lower }, Vault)
 end
 
 function Vault:wiki(from, target)
@@ -234,7 +236,7 @@ function Vault:wiki(from, target)
     if target == "" and self.files[from] then
         result = from
     elseif not startsWith(target, "file:") then
-        result = search(self.byName, from, target)
+        result = search(self.byName, self.lower, from, target)
     end
     return result
 end

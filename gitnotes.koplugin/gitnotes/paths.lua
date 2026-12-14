@@ -78,30 +78,11 @@ local function rejection(entry)
     return reason
 end
 
-local function cyrillicLower(letter)
-    local byte = letter:byte(2)
-    local lower
-    if byte == 0x81 then
-        lower = "\209\145"
-    elseif byte < 0xA0 then
-        lower = "\208" .. string.char(byte + 0x20)
-    else
-        lower = "\209" .. string.char(byte - 0x20)
-    end
-    return lower
-end
-
-local function folded(path)
-    return (path:gsub("[A-Z]", string.lower):gsub("\208[\129\144-\175]", cyrillicLower))
-end
-
-Paths.fold = folded
-
 local function byPath(a, b)
     return a.path < b.path
 end
 
-function Paths.select(entries)
+function Paths.select(entries, lower)
     local candidates, selected, skipped = {}, {}, {}
     for _, entry in ipairs(entries) do
         if entry.type == "blob" then
@@ -116,7 +97,7 @@ function Paths.select(entries)
     table.sort(candidates, byPath)
     local claimed = {}
     for _, entry in ipairs(candidates) do
-        local name = folded(entry.path)
+        local name = lower(entry.path)
         if claimed[name] then
             table.insert(skipped, { path = entry.path, reason = "conflict" })
         else
