@@ -6,22 +6,25 @@ A KOReader plugin for reading notes from a GitHub repository.
 
 1. Your notes live in a GitHub repository, public or private.
 2. In the KOReader menu you tap **Sync**. The plugin asks the GitHub REST API for the branch's file list and downloads only new and changed files. Files deleted from the repository are removed from the device too.
-3. Every `.md` note becomes an HTML page. The folder layout stays the same as in the repository, and links between notes work.
-4. **Open notes** shows the folder with the pages. From there you read them in KOReader like any book and follow the links.
+3. Notes are saved as they are: the same `.md` files, folders and names as in the repository.
+4. **Open notes** shows the folder with the notes. From there you read them in KOReader like any book and follow the links.
 
-The plugin only reads the repository and never changes it. Pages can be rebuilt without a network connection.
+KOReader opens `.md` files itself, but its Markdown engine shows wikilinks, embeds, callouts and `%%` comments as plain text. When you open a note, the plugin gives the engine a corrected copy, so links, images and Obsidian markup work. The note file itself stays exactly as it is in the repository.
+
+The plugin only reads the repository and never changes it. Notes can be read without a network connection.
 
 ## Which files are synced
 
-- `.md` notes are converted to HTML pages.
+- `.md` notes.
 - Images (`png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`) are shown inside notes.
 - Documents (`pdf`, `epub`, `fb2`, `djvu`, `docx`) are downloaded as they are and open from links in notes.
+- HTML files (`html`, `xhtml`) are downloaded as they are.
 
 Other files are not downloaded. Also skipped:
 - hidden files and folders, whose names start with a dot;
 - files larger than 100 MB, the GitHub API limit.
 
-## Markdown to HTML
+## How notes are shown
 
 Standard Markdown (CommonMark and GitHub Flavored Markdown) is supported, along with Obsidian's extensions: wikilinks, image embeds, callouts, highlights and comments.
 
@@ -29,7 +32,7 @@ Standard Markdown (CommonMark and GitHub Flavored Markdown) is supported, along 
 - `[[Note]]`, `[[Note|text]]`, `[[folder/Note]]`: the target is matched case-insensitively. When several notes share a name, the one in the same folder wins, then the one with the shortest path.
 - `[text](path.md)`, `[text](<path with spaces.md>)` and reference links `[text][label]`.
 - `[[#Heading]]` and `[text](#heading)` lead to a heading in the same note.
-- A link to a heading in **another** note opens that note at the start: KOReader does not jump to an anchor in another file.
+- A link to a heading in **another** note opens that note on the page where the heading is.
 - A link whose target is missing from the repository or was skipped is shown as plain text.
 
 **Details**
