@@ -29,7 +29,7 @@ Other files are not downloaded. Also skipped:
 Standard Markdown (CommonMark and GitHub Flavored Markdown) is supported, along with Obsidian's extensions: wikilinks, image embeds, callouts, highlights and comments.
 
 **Links**
-- `[[Note]]`, `[[Note|text]]`, `[[folder/Note]]`: the target is matched case-insensitively. When several notes share a name, the one in the same folder wins, then the one with the shortest path.
+- `[[Note]]`, `[[Note|text]]`, `[[folder/Note]]`: the target is matched case-insensitively. When several files match, the one at exactly that path from the repository root wins. Otherwise files whose path starts with the folder of the linking note come first, and the shortest path wins.
 - `[text](path.md)`, `[text](<path with spaces.md>)` and reference links `[text][label]`.
 - `[[#Heading]]` and `[text](#heading)` lead to a heading in the same note.
 - A link to a heading in **another** note opens that note on the page where the heading is.
