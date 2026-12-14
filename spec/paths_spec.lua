@@ -23,7 +23,7 @@ describe("paths.select", function()
             { path = "Work", type = "tree", sha = "1111" },
             blob("Work/Plan.md"),
             { path = "vendor", type = "commit", sha = "2222" },
-        })
+        }, string.lower)
 
         assert.are.same({ blob("Work/Plan.md"), blob("img/diagram.png") }, selected)
         assert.are.same({}, skipped)
@@ -41,7 +41,7 @@ describe("paths.select", function()
             blob("a\127b.md"),
             blob("a\0b.md"),
             blob("a/b.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "a/b.md" }, selectedPaths(selected))
         assert.are.same({
@@ -61,7 +61,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             link("img/logo.png"),
             { path = "img/photo.png", mode = "100644", type = "blob", size = 1024, sha = "89ab0123" },
-        })
+        }, string.lower)
 
         assert.are.same({ "img/photo.png" }, selectedPaths(selected))
         assert.are.same({ { path = "img/logo.png", reason = "link" } }, skipped)
@@ -73,7 +73,7 @@ describe("paths.select", function()
             blob(".trash/x.md"),
             blob("Work/.draft.md"),
             blob("Work/draft.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "Work/draft.md" }, selectedPaths(selected))
         assert.are.same({
@@ -94,7 +94,7 @@ describe("paths.select", function()
             blob("Folder /x.md"),
             blob("Folder./x.md"),
             blob("Folder/x.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "Folder/x.md" }, selectedPaths(selected))
         assert.are.same({
@@ -121,7 +121,7 @@ describe("paths.select", function()
             blob("Folder/" .. string.rep("d", 253) .. ".md"),
             blob("a/" .. string.rep("l", 255) .. "/x.md"),
             blob("a/" .. string.rep("m", 256) .. "/x.md"),
-        })
+        }, string.lower)
 
         assert.are.same({
             string.rep("#", 251) .. ".png",
@@ -158,7 +158,7 @@ describe("paths.select", function()
             blob("script.py"),
             blob("data.json"),
             blob("README"),
-        })
+        }, string.lower)
 
         assert.are.same({
             "Note.MD",
@@ -188,7 +188,7 @@ describe("paths.select", function()
             blob("Drawing 2024.excalidraw.md"),
             blob("Excalidraw/Diagram.Excalidraw.md"),
             blob("excalidraw.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "excalidraw.md" }, selectedPaths(selected))
         assert.are.same({
@@ -201,7 +201,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("big.pdf", 104857601),
             blob("limit.pdf", 104857600),
-        })
+        }, string.lower)
 
         assert.are.same({ "limit.pdf" }, selectedPaths(selected))
         assert.are.same({ { path = "big.pdf", reason = "size" } }, skipped)
@@ -211,7 +211,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("Work/Plan.html"),
             blob("Work/Plan.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "Work/Plan.html", "Work/Plan.md" }, selectedPaths(selected))
         assert.are.same({}, skipped)
@@ -222,7 +222,7 @@ describe("paths.select", function()
             blob("note.md"),
             blob("NOTE.md"),
             blob("Note.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "NOTE.md" }, selectedPaths(selected))
         assert.are.same({
@@ -231,36 +231,24 @@ describe("paths.select", function()
         }, skipped)
     end)
 
-    it("compares Cyrillic names without case, the letter Ё included", function()
+    it("compares names without case through the given lowering function", function()
+        local function lower(text)
+            return (string.lower(text):gsub("É", "é"))
+        end
         local selected, skipped = Paths.select({
-            blob("апря.md"),
-            blob("АПРЯ.md"),
-            blob("ё.png"),
-            blob("Ё.png"),
-        })
+            blob("é.md"),
+            blob("É.md"),
+        }, lower)
 
-        assert.are.same({ "Ё.png", "АПРЯ.md" }, selectedPaths(selected))
-        assert.are.same({
-            { path = "апря.md", reason = "conflict" },
-            { path = "ё.png", reason = "conflict" },
-        }, skipped)
-    end)
-
-    it("compares names in other alphabets byte by byte", function()
-        local selected, skipped = Paths.select({
-            blob("Αλφα.md"),
-            blob("αλφα.md"),
-        })
-
-        assert.are.same({ "Αλφα.md", "αλφα.md" }, selectedPaths(selected))
-        assert.are.same({}, skipped)
+        assert.are.same({ "É.md" }, selectedPaths(selected))
+        assert.are.same({ { path = "é.md", reason = "conflict" } }, skipped)
     end)
 
     it("keeps files with different names in folders that differ only in case", function()
         local selected, skipped = Paths.select({
             blob("Work/a.md"),
             blob("work/b.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "Work/a.md", "work/b.md" }, selectedPaths(selected))
         assert.are.same({}, skipped)
@@ -270,7 +258,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("work/A.md"),
             blob("Work/a.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "Work/a.md" }, selectedPaths(selected))
         assert.are.same({ { path = "work/A.md", reason = "conflict" } }, skipped)
@@ -280,7 +268,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("C\239\188\131.md"),
             blob("C#.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "C#.md", "C\239\188\131.md" }, selectedPaths(selected))
         assert.are.same({}, skipped)
@@ -297,7 +285,7 @@ describe("paths.select", function()
             blob("a?.py"),
             blob("x.py", 209715200),
             blob("d.excalidraw.md", 209715200),
-        })
+        }, string.lower)
 
         assert.are.same({
             { path = "../.x.md", reason = "unsafe" },
@@ -316,7 +304,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("Note.md"),
             blob("note.md", 104857601),
-        })
+        }, string.lower)
 
         assert.are.same({ "Note.md" }, selectedPaths(selected))
         assert.are.same({ { path = "note.md", reason = "size" } }, skipped)
@@ -326,7 +314,7 @@ describe("paths.select", function()
         local selected, skipped = Paths.select({
             blob("Plan.md", 104857601),
             blob("plan.md"),
-        })
+        }, string.lower)
 
         assert.are.same({ "plan.md" }, selectedPaths(selected))
         assert.are.same({ { path = "Plan.md", reason = "size" } }, skipped)
