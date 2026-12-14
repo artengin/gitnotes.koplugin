@@ -95,6 +95,8 @@ local function folded(path)
     return (path:gsub("[A-Z]", string.lower):gsub("\208[\129\144-\175]", cyrillicLower))
 end
 
+Paths.fold = folded
+
 local function byPath(a, b)
     return a.path < b.path
 end
