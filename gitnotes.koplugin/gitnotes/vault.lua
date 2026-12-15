@@ -187,7 +187,8 @@ function Vault:link(from, target)
     local text = decoded(target)
     local result
     if text then
-        result = self:wiki(from, trimmed(text:gsub(NO_BREAK_SPACE, " ")))
+        local path = trimmed(text:gsub(NO_BREAK_SPACE, " "))
+        result = search(self.byName, self.lower, from, "/" .. withSlash(dirname(from)) .. path) or self:wiki(from, path)
     end
     return result
 end
