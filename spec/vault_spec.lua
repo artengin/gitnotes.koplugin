@@ -153,6 +153,25 @@ describe("vault.link", function()
         assert.are.equal("Plan.md", vault:link("Work/Tasks.md", "../Plan.md"))
     end)
 
+    it("first takes a path as written from the folder of the note, without an extension also with .md", function()
+        local vault =
+            Vault.new({ "Plan.md", "Work/Plan.md", "Work/Sub/Plan.md", "Work/Notes", "Notes.md" }, string.lower)
+
+        assert.are.equal("Work/Plan.md", vault:link("Work/Tasks.md", "Plan.md"))
+        assert.are.equal("Work/Plan.md", vault:link("Work/Tasks.md", "plan"))
+        assert.are.equal("Work/Sub/Plan.md", vault:link("Work/Tasks.md", "Sub/Plan.md"))
+        assert.are.equal("Plan.md", vault:link("Index.md", "Plan.md"))
+        assert.are.equal("Plan.md", vault:link("Archive/Tasks.md", "Plan.md"))
+        assert.are.equal("Plan.md", vault:link("Work/Tasks.md", "/Plan.md"))
+        assert.are.equal("Plan.md", vault:link("Work/Sub/Tasks.md", "../../Plan.md"))
+        assert.are.equal("Notes.md", vault:link("Work/Tasks.md", "Notes"))
+
+        local others = Vault.new({ "Plan.md", "Archive/Work/Plan.md", "My plan.md", "Work/My plan.md" }, string.lower)
+
+        assert.are.equal("Plan.md", others:link("Work/Tasks.md", "Plan.md"))
+        assert.are.equal("Work/My plan.md", others:link("Work/Tasks.md", "My%20plan.md"))
+    end)
+
     it("keeps escapes of reserved characters as written", function()
         local vault = Vault.new({ "C#.md", "C%23.md" }, string.lower)
 
