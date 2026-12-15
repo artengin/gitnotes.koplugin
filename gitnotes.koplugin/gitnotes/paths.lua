@@ -20,6 +20,8 @@ local EXTENSIONS = {
     xhtml = true,
 }
 
+Paths.EXTENSIONS = EXTENSIONS
+
 local function segments(path)
     local result = {}
     for segment in (path .. "/"):gmatch("([^/]*)/") do
