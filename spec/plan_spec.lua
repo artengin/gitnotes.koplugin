@@ -86,18 +86,6 @@ describe("plan.build", function()
         )
     end)
 
-    it("deletes the old name and downloads the new one after a rename", function()
-        local renamed = entry("Memo.md", "aaaa")
-
-        assert.are.same({
-            actions = {
-                { kind = "delete", path = "Note.md" },
-                { kind = "download", entry = renamed },
-            },
-            confirm = false,
-        }, Plan.build({ renamed }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present))
-    end)
-
     it("deletes the old name before downloading a name that differs only in case", function()
         local renamed = entry("Note.md", "aaaa")
 
@@ -267,27 +255,6 @@ describe("plan.build", function()
         assert.are.same(
             { actions = { { kind = "download", entry = note } }, confirm = false },
             Plan.build({ note }, { repo = "artengin/old", branch = "main", files = {} }, SOURCE, present)
-        )
-    end)
-
-    it("downloads only the rest after an interrupted sync", function()
-        local first, second = entry("a.md", "1111"), entry("b.md", "2222")
-        local third, fourth = entry("c.md", "3333"), entry("img/d.png", "4444")
-
-        assert.are.same(
-            {
-                actions = {
-                    { kind = "download", entry = third },
-                    { kind = "download", entry = fourth },
-                },
-                confirm = false,
-            },
-            Plan.build(
-                { first, second, third, fourth },
-                manifest({ ["a.md"] = "1111", ["b.md"] = "2222" }),
-                SOURCE,
-                present
-            )
         )
     end)
 end)

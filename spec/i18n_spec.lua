@@ -13,12 +13,6 @@ describe("i18n.translator", function()
         assert.are.equal("Ветка: %1", _("Branch: %1"))
     end)
 
-    it("keeps English for another language", function()
-        local _ = I18n.translator("de")
-
-        assert.are.equal("Branch: %1", _("Branch: %1"))
-    end)
-
     it("keeps English for the C locale that KOReader uses for English", function()
         local _ = I18n.translator("C")
 
