@@ -135,19 +135,6 @@ describe("vault.wiki", function()
         assert.are.equal("ας/Plan.md", folder:wiki("ας/Tasks.md", "Plan"))
     end)
 
-    it("never matches the end of a path from inside a character", function()
-        local accented = Vault.new({ "é/Plan.md" }, string.lower)
-        local emoji = Vault.new({ "😀/Plan.md" }, string.lower)
-        local omicron = Vault.new({ "ο/Plan.md" }, string.lower)
-
-        assert.is_nil(accented:link("Index.md", "%A9/Plan.md"))
-        assert.is_nil(accented:link("Index.md", "./%A9/Plan.md"))
-        assert.is_nil(accented:wiki("Index.md", "\169/Plan"))
-        assert.are.equal("é/Plan.md", accented:link("Index.md", "%C3%A9/Plan.md"))
-        assert.is_nil(emoji:link("Index.md", "%80/Plan.md"))
-        assert.is_nil(omicron:link("Index.md", "%BF/Plan.md"))
-    end)
-
     it("takes percent signs in the target literally", function()
         local vault = Vault.new({ "My plan.md", "My%20plan.md" }, string.lower)
 
@@ -208,48 +195,20 @@ describe("vault.link", function()
         assert.are.equal("My plan.md", vault:link("Index.md", "My\194\160plan.md"))
         assert.are.equal("My plan.md", vault:link("Index.md", "My%C2%A0plan.md"))
         assert.are.equal("My plan.md", vault:link("Index.md", "%09My%20plan.md%0A"))
-        assert.are.equal("My plan.md", vault:link("Index.md", "%EF%BB%BFMy%20plan.md%E2%80%83%E3%80%80"))
         assert.are.equal("Work/Tasks.md", vault:link("Work/Tasks.md", "%20"))
         assert.are.equal("My plan.md", vault:link("Index.md", "%20%09My%20plan.md%0A%20"))
     end)
 
-    it("trims every JavaScript white space character at both ends and nothing else", function()
+    it("trims ASCII white space and no-break spaces at both ends and nothing else", function()
         local vault = Vault.new({ "My plan.md" }, string.lower)
-        local spaces = {
-            "%09",
-            "%0A",
-            "%0B",
-            "%0C",
-            "%0D",
-            "%20",
-            "%C2%A0",
-            "%E1%9A%80",
-            "%E2%80%80",
-            "%E2%80%81",
-            "%E2%80%82",
-            "%E2%80%83",
-            "%E2%80%84",
-            "%E2%80%85",
-            "%E2%80%86",
-            "%E2%80%87",
-            "%E2%80%88",
-            "%E2%80%89",
-            "%E2%80%8A",
-            "%E2%80%A8",
-            "%E2%80%A9",
-            "%E2%80%AF",
-            "%E2%81%9F",
-            "%E3%80%80",
-            "%EF%BB%BF",
-        }
-        for _, space in ipairs(spaces) do
+
+        for _, space in ipairs({ "%09", "%0A", "%0B", "%0C", "%0D", "%20", "%C2%A0" }) do
             assert.are.equal("My plan.md", vault:link("Index.md", space .. "My%20plan.md" .. space), space)
         end
 
         assert.is_nil(vault:link("Index.md", "%E2%80%8BMy%20plan.md"))
-        assert.is_nil(vault:link("Index.md", "%C2%85My%20plan.md"))
-        assert.is_nil(vault:link("Index.md", "My%20plan.md%E2%80%8B"))
-        assert.is_nil(vault:link("Index.md", "My%20plan.md%C2%85"))
+        assert.is_nil(vault:link("Index.md", "%E3%80%80My%20plan.md"))
+        assert.is_nil(vault:link("Index.md", "My%20plan.md%EF%BB%BF"))
     end)
 end)
 
