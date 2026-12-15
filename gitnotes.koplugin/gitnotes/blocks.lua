@@ -1,0 +1,110 @@
+local Blocks = {}
+
+local function columns(text)
+    local result = 0
+    for char in text:gmatch(".") do
+        result = char == "\t" and result + 4 - result % 4 or result + 1
+    end
+    return result
+end
+
+local function opening(content)
+    local stripped = content:match("^[ \t]*(.*)$")
+    return stripped:match("^(```+)[^`]*$") or stripped:match("^(~~~+)")
+end
+
+local function closes(content, fence)
+    local lead, run = content:match("^([ \t]*)([`~]+)%s*$")
+    local fits = run and columns(lead) <= fence.base + 3 and #run >= #fence.run
+    return fits and run == fence.run:sub(1, 1):rep(#run)
+end
+
+local function itemColumn(content)
+    local lead, marker, gap, rest = content:match("^([ \t]*)([-*+])([ \t]*)(.*)$")
+    if not lead then
+        lead, marker, gap, rest = content:match("^([ \t]*)(%d+[.)])([ \t]*)(.*)$")
+    end
+    local empty = rest and not rest:find("%S")
+    local result
+    if lead and (gap ~= "" or empty) then
+        local start = columns(lead) + #marker
+        local width = columns(lead .. marker .. gap) - start
+        result = start + ((empty or width > 4) and 1 or width)
+    end
+    return result
+end
+
+local function closeItems(items, indent)
+    while items[#items] and items[#items] > indent do
+        table.remove(items)
+    end
+end
+
+local function indentedCode(content, indent, state)
+    local blank = not content:find("%S")
+    local items = state.items
+    local result = not blank and indent >= (items[#items] or 0) + 4 and (state.indented or state.blank)
+    local item = not blank and not result and itemColumn(content)
+    if item or (not blank and not result and (state.blank or indent == 0)) then
+        closeItems(items, indent)
+    end
+    if item then
+        table.insert(items, item)
+    end
+    state.indented, state.blank = result, blank
+    return result
+end
+
+local function isCode(line, state)
+    local code = false
+    if state.fence then
+        local content, depth = Blocks.unquoted(line, state.fence.depth)
+        code = depth == state.fence.depth
+        if not code or closes(content, state.fence) then
+            state.fence = nil
+        end
+    end
+    if not code then
+        local content, depth = Blocks.unquoted(line, math.huge)
+        if depth ~= state.depth then
+            state.items, state.depth = {}, depth
+        end
+        local indent = columns(content:match("^[ \t]*"))
+        local base = state.items[#state.items] or 0
+        local run = indent <= base + 3 and opening(content)
+        if run then
+            closeItems(state.items, indent)
+            state.fence = { run = run, depth = depth, base = state.items[#state.items] or 0 }
+            code = true
+        else
+            code = indentedCode(content, indent, state)
+        end
+    end
+    return code
+end
+
+function Blocks.unquoted(line, limit)
+    local content, depth = line, 0
+    local rest = content:match("^ ? ? ?> ?(.*)$")
+    while rest and depth < limit do
+        content, depth = rest, depth + 1
+        rest = content:match("^ ? ? ?> ?(.*)$")
+    end
+    return content, depth
+end
+
+function Blocks.isListItem(content)
+    return content:find("^ ? ? ?[-*+][ \t\r\n]") ~= nil or content:find("^ ? ? ?%d+[.)][ \t\r\n]") ~= nil
+end
+
+function Blocks.lines(text)
+    local state = { blank = true, items = {}, depth = 0, indented = false }
+    local lines, codes = {}, {}
+    for line in text:gmatch("[^\n]*\n?") do
+        table.insert(lines, line)
+        table.insert(codes, isCode(line, state))
+    end
+    return lines, codes
+end
+
+return Blocks
