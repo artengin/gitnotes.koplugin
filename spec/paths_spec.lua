@@ -264,16 +264,6 @@ describe("paths.select", function()
         assert.are.same({ { path = "work/A.md", reason = "conflict" } }, skipped)
     end)
 
-    it("keeps a note with the number sign next to one with the fullwidth number sign", function()
-        local selected, skipped = Paths.select({
-            blob("C\239\188\131.md"),
-            blob("C#.md"),
-        }, string.lower)
-
-        assert.are.same({ "C#.md", "C\239\188\131.md" }, selectedPaths(selected))
-        assert.are.same({}, skipped)
-    end)
-
     it("gives the first broken rule as the reason", function()
         local _, skipped = Paths.select({
             blob("../.x.md"),

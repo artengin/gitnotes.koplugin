@@ -2,32 +2,6 @@ local Vault = {}
 Vault.__index = Vault
 
 local NO_BREAK_SPACE = "\194\160"
-local SPACES = {
-    "\t",
-    "\n",
-    "\v",
-    "\f",
-    "\r",
-    " ",
-    "\225\154\128",
-    "\226\128\128",
-    "\226\128\129",
-    "\226\128\130",
-    "\226\128\131",
-    "\226\128\132",
-    "\226\128\133",
-    "\226\128\134",
-    "\226\128\135",
-    "\226\128\136",
-    "\226\128\137",
-    "\226\128\138",
-    "\226\128\168",
-    "\226\128\169",
-    "\226\128\175",
-    "\226\129\159",
-    "\227\128\128",
-    "\239\187\191",
-}
 local RESERVED = {
     [";"] = true,
     ["/"] = true,
@@ -95,20 +69,14 @@ local function byLengthThenPath(a, b)
     return result
 end
 
-local function startsInsideCharacter(text)
-    return text:find("^[\128-\191]") ~= nil
-end
-
 local function closest(candidates, key, dir)
     local own, other = {}, {}
-    if not startsInsideCharacter(key) then
-        for _, candidate in ipairs(candidates) do
-            if endsWith(candidate.folded, key) then
-                if startsWith(candidate.folded, dir) then
-                    table.insert(own, candidate)
-                else
-                    table.insert(other, candidate)
-                end
+    for _, candidate in ipairs(candidates) do
+        if endsWith(candidate.folded, key) then
+            if startsWith(candidate.folded, dir) then
+                table.insert(own, candidate)
+            else
+                table.insert(other, candidate)
             end
         end
     end
@@ -142,21 +110,15 @@ local function fromFolder(key, dir)
 end
 
 local function pick(candidates, key, dir, rooted)
-    local found
-    if key == basename(key) and #candidates == 1 then
-        found = candidates[1]
-    else
-        if startsWith(key, "./") or startsWith(key, "../") then
-            key, dir = fromFolder(key, dir)
-            found = exact(candidates, key)
-        end
-        if not found and startsWith(key, "/") then
-            key = key:sub(2)
-        end
-        found = found or exact(candidates, key)
-        if not found and not rooted then
-            found = closest(candidates, key, dir)
-        end
+    if startsWith(key, "./") or startsWith(key, "../") then
+        key, dir = fromFolder(key, dir)
+    end
+    if startsWith(key, "/") then
+        key = key:sub(2)
+    end
+    local found = exact(candidates, key)
+    if not found and not rooted then
+        found = closest(candidates, key, dir)
     end
     return found
 end
@@ -195,28 +157,8 @@ local function decoded(target)
     return result
 end
 
-local function edgeSpace(text, isAtEdge)
-    local found
-    for _, space in ipairs(SPACES) do
-        if not found and isAtEdge(text, space) then
-            found = space
-        end
-    end
-    return found
-end
-
 local function trimmed(text)
-    local space = edgeSpace(text, startsWith)
-    while space do
-        text = text:sub(#space + 1)
-        space = edgeSpace(text, startsWith)
-    end
-    space = edgeSpace(text, endsWith)
-    while space do
-        text = text:sub(1, -#space - 1)
-        space = edgeSpace(text, endsWith)
-    end
-    return text
+    return text:match("^%s*(.*%S)") or ""
 end
 
 function Vault.new(paths, lower)
