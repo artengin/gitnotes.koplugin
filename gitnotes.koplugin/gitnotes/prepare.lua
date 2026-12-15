@@ -1,3 +1,4 @@
+local Blocks = require("gitnotes/blocks")
 local FrontMatter = require("gitnotes/frontmatter")
 local Html = require("gitnotes/html")
 local Vault = require("gitnotes/vault")
@@ -464,103 +465,6 @@ local function definition(line, context)
     return result or inline(line, context)
 end
 
-local function unquoted(line, limit)
-    local content, depth = line, 0
-    local rest = content:match("^ ? ? ?> ?(.*)$")
-    while rest and depth < limit do
-        content, depth = rest, depth + 1
-        rest = content:match("^ ? ? ?> ?(.*)$")
-    end
-    return content, depth
-end
-
-local function columns(text)
-    local result = 0
-    for char in text:gmatch(".") do
-        result = char == "\t" and result + 4 - result % 4 or result + 1
-    end
-    return result
-end
-
-local function opening(content)
-    local stripped = content:match("^[ \t]*(.*)$")
-    return stripped:match("^(```+)[^`]*$") or stripped:match("^(~~~+)")
-end
-
-local function closes(content, fence)
-    local lead, run = content:match("^([ \t]*)([`~]+)%s*$")
-    local fits = run and columns(lead) <= fence.base + 3 and #run >= #fence.run
-    return fits and run == fence.run:sub(1, 1):rep(#run)
-end
-
-local function isListItem(content)
-    return content:find("^ ? ? ?[-*+][ \t\r\n]") ~= nil or content:find("^ ? ? ?%d+[.)][ \t\r\n]") ~= nil
-end
-
-local function itemColumn(content)
-    local lead, marker, gap, rest = content:match("^([ \t]*)([-*+])([ \t]*)(.*)$")
-    if not lead then
-        lead, marker, gap, rest = content:match("^([ \t]*)(%d+[.)])([ \t]*)(.*)$")
-    end
-    local empty = rest and not rest:find("%S")
-    local result
-    if lead and (gap ~= "" or empty) then
-        local start = columns(lead) + #marker
-        local width = columns(lead .. marker .. gap) - start
-        result = start + ((empty or width > 4) and 1 or width)
-    end
-    return result
-end
-
-local function closeItems(items, indent)
-    while items[#items] and items[#items] > indent do
-        table.remove(items)
-    end
-end
-
-local function indentedCode(content, indent, state)
-    local blank = not content:find("%S")
-    local items = state.items
-    local result = not blank and indent >= (items[#items] or 0) + 4 and (state.indented or state.blank)
-    local item = not blank and not result and itemColumn(content)
-    if item or (not blank and not result and (state.blank or indent == 0)) then
-        closeItems(items, indent)
-    end
-    if item then
-        table.insert(items, item)
-    end
-    state.indented, state.blank = result, blank
-    return result
-end
-
-local function isCode(line, state)
-    local code = false
-    if state.fence then
-        local content, depth = unquoted(line, state.fence.depth)
-        code = depth == state.fence.depth
-        if not code or closes(content, state.fence) then
-            state.fence = nil
-        end
-    end
-    if not code then
-        local content, depth = unquoted(line, math.huge)
-        if depth ~= state.depth then
-            state.items, state.depth = {}, depth
-        end
-        local indent = columns(content:match("^[ \t]*"))
-        local base = state.items[#state.items] or 0
-        local run = indent <= base + 3 and opening(content)
-        if run then
-            closeItems(state.items, indent)
-            state.fence = { run = run, depth = depth, base = state.items[#state.items] or 0 }
-            code = true
-        else
-            code = indentedCode(content, indent, state)
-        end
-    end
-    return code
-end
-
 local function heading(line)
     local marks, start = line:match("^ ? ? ?(#+)[ \t]+()")
     local text = ""
@@ -581,7 +485,7 @@ local function calloutName(kind, lower)
 end
 
 local function calloutTitle(line, depthAbove, context)
-    local content, depth = unquoted(line, math.huge)
+    local content, depth = Blocks.unquoted(line, math.huge)
     local kind, after = content:match("^%[!([^%]]+)%][+-]?()")
     local result
     if kind and depth > depthAbove and not content:find("^%S", after) then
@@ -681,7 +585,7 @@ local function isUnderlined(lines, index, opens)
         and not line:find("^ ? ? ?>")
         and not line:find("^ ? ? ?<")
         and not line:find("^ ? ? ?%[[^%]]+%]:")
-        and not isListItem(line)
+        and not Blocks.isListItem(line)
     local underline = below:find("^ ? ? ?=+%s*$") or below:find("^ ? ? ?%-+%s*$")
     return paragraph and underline
 end
@@ -706,7 +610,7 @@ local function isLazy(line, code)
         and not heading(line)
         and not line:find("^ ? ? ?[>|<]")
         and not line:find("^[ \t>]*%$%$")
-        and not isListItem(line)
+        and not Blocks.isListItem(line)
 end
 
 local function noteLine(line)
@@ -754,10 +658,9 @@ local function footnotes(lines, codes, front, context)
 end
 
 local function footnoteList(context, ending)
-    local parts, number = { ending, broken("---" .. ending), ending }, 1
+    local parts = { ending, broken("---" .. ending), ending }
     context.html, context.comment = nil, nil
-    while context.notes.bodies[number] do
-        local body = context.notes.bodies[number]
+    for number, body in ipairs(context.notes.bodies) do
         for index, text in ipairs(body) do
             local line = inline(text, context)
             if index == 1 then
@@ -770,9 +673,8 @@ local function footnoteList(context, ending)
             end
             table.insert(parts, broken(line .. ending))
         end
-        number = number + 1
     end
-    return number > 1 and table.concat(parts) or ""
+    return #context.notes.bodies > 0 and table.concat(parts) or ""
 end
 
 local function tagToken(line, at, _, scan)
@@ -809,7 +711,7 @@ end
 
 local function markdown(line, index, lines, opens, context)
     local start, title = heading(line)
-    local _, depthAbove = unquoted(lines[index - 1] or "", math.huge)
+    local _, depthAbove = Blocks.unquoted(lines[index - 1] or "", math.huge)
     local result = calloutTitle(line, depthAbove, context)
     if result == nil and start then
         result = anchored(line, start, title, context)
@@ -875,12 +777,7 @@ end
 
 function Prepare.note(text, from, vault, imagePrefix, lower)
     local context = { from = from, vault = vault, imagePrefix = imagePrefix, lower = lower, seen = {} }
-    local state = { blank = true, items = {}, depth = 0, indented = false }
-    local lines, codes = {}, {}
-    for line in text:gmatch("[^\n]*\n?") do
-        table.insert(lines, line)
-        table.insert(codes, isCode(line, state))
-    end
+    local lines, codes = Blocks.lines(text)
     local front = FrontMatter.last(lines)
     lines, codes = cleaned(lines, codes, front)
     local removed
