@@ -89,9 +89,11 @@ local ENTRY = { path = "Work/Plan.md", type = "blob", mode = "100644", sha = "aa
 
 describe("github.tree", function()
     it("returns the entries and the truncated flag as GitHub sent them", function()
-        local github = harness({ tree({ sha = "root", tree = { ENTRY }, truncated = false }) })
+        for _, truncated in ipairs({ false, true }) do
+            local github = harness({ tree({ sha = "root", tree = { ENTRY }, truncated = truncated }) })
 
-        assert.are.same({ entries = { ENTRY }, truncated = false }, github:tree("owner/notes", "main", TOKEN))
+            assert.are.same({ entries = { ENTRY }, truncated = truncated }, github:tree("owner/notes", "main", TOKEN))
+        end
     end)
 
     it("asks api.github.com for the recursive tree with a verified certificate and no redirects", function()
@@ -148,7 +150,7 @@ describe("github.tree", function()
         )
     end)
 
-    it("rejects a malformed repository without a request", function()
+    it("rejects a malformed or missing repository without a request", function()
         local cases = {
             "",
             "owner",
@@ -166,14 +168,15 @@ describe("github.tree", function()
             "owner/café",
             string.rep("o", 40) .. "/notes",
             "owner/" .. string.rep("n", 101),
+            false,
         }
         for _, repository in ipairs(cases) do
             local github, state = harness({})
-            local result, err = github:tree(repository, "main", TOKEN)
+            local result, err = github:tree(repository or nil, "main", TOKEN)
 
-            assert.is_nil(result, repository)
-            assert.are.same({ kind = "repository" }, err, repository)
-            assert.are.same({}, state.events, repository)
+            assert.is_nil(result, tostring(repository))
+            assert.are.same({ kind = "repository" }, err, tostring(repository))
+            assert.are.same({}, state.events, tostring(repository))
         end
     end)
 
@@ -209,13 +212,6 @@ describe("github.tree", function()
         end
     end)
 
-    it("rejects a missing repository without a request", function()
-        local github, state = harness({})
-
-        assert.are.same({ kind = "repository" }, select(2, github:tree(nil, "main", TOKEN)))
-        assert.are.same({}, state.events)
-    end)
-
     it("checks the repository before the branch", function()
         local github = harness({})
 
@@ -229,12 +225,6 @@ describe("github.tree", function()
 
         assert.is_nil(state.params[1].headers.authorization)
         assert.are.equal("gitnotes", state.params[1].headers["user-agent"])
-    end)
-
-    it("reports a truncated tree", function()
-        local github = harness({ tree({ tree = { ENTRY }, truncated = true }) })
-
-        assert.are.same({ entries = { ENTRY }, truncated = true }, github:tree("owner/notes", "main", TOKEN))
     end)
 
     it("decodes the whole body however it was split", function()
@@ -330,14 +320,10 @@ describe("github status codes", function()
         end
     end)
 
-    it("maps any other code to http with the status", function()
-        for _, code in ipairs({ 201, 204, 299, 400, 402, 405, 422, 500, 503 }) do
-            assert.are.same({ kind = "http", status = code }, treeError(code, {}), code)
+    it("maps any other code to http with the status, even without headers", function()
+        for _, code in ipairs({ 201, 204, 299, 400, 402, 405, 408, 422, 500, 503 }) do
+            assert.are.same({ kind = "http", status = code }, treeError(code, nil), code)
         end
-    end)
-
-    it("survives a response without headers", function()
-        assert.are.same({ kind = "http", status = 408 }, treeError(408, nil))
     end)
 end)
 
@@ -379,16 +365,9 @@ describe("github network errors", function()
 end)
 
 describe("github timeouts", function()
-    it("sets the KOReader file timeout before the request and resets it after", function()
-        local github, state = harness({ tree({ tree = {}, truncated = false }) })
-
-        github:tree("owner/notes", "main", TOKEN)
-
-        assert.are.same({ "set 15 -1", "request", "reset" }, state.events)
-    end)
-
-    it("resets the timeout after an error code, a network error and an exception in the request", function()
+    it("sets the KOReader file timeout before the request and resets it after in any outcome", function()
         local responses = {
+            tree({ tree = {}, truncated = false }),
             { result = 1, code = 500, headers = {}, body = "" },
             { result = nil, code = "closed" },
             { result = 1, code = 200, headers = {}, body = "", throw = "boom" },
@@ -470,26 +449,17 @@ describe("github.blob", function()
         assert.are.same({}, state.events)
     end)
 
-    it("rejects a malformed repository without opening the file", function()
-        local github, state = harness({})
+    it("rejects a malformed or missing repository without opening the file", function()
+        for _, repository in ipairs({ "owner/..", false }) do
+            local github, state = harness({})
 
-        local result, err = github:blob("owner/..", SHA, TOKEN, PATH)
+            local result, err = github:blob(repository or nil, SHA, TOKEN, PATH)
 
-        assert.is_nil(result)
-        assert.are.same({ kind = "repository" }, err)
-        assert.are.same({}, state.files)
-        assert.are.same({}, state.events)
-    end)
-
-    it("rejects a missing repository without opening the file", function()
-        local github, state = harness({})
-
-        local result, err = github:blob(nil, SHA, TOKEN, PATH)
-
-        assert.is_nil(result)
-        assert.are.same({ kind = "repository" }, err)
-        assert.are.same({}, state.files)
-        assert.are.same({}, state.events)
+            assert.is_nil(result)
+            assert.are.same({ kind = "repository" }, err)
+            assert.are.same({}, state.files)
+            assert.are.same({}, state.events)
+        end
     end)
 
     it("stops the request on a failed write and closes the file once", function()
@@ -585,15 +555,16 @@ describe("github.blob", function()
         end
     end)
 
-    it("reports a network error and closes the file once", function()
+    it("reports a network error or an exception in the request and closes the file once", function()
         local cases = {
             { message = "certificate verify failed", err = { kind = "certificate", date = "date %Y-%m-%d" } },
             { message = "connection refused", err = { kind = "network", detail = "connection refused" } },
             { message = "closed", err = { kind = "network", detail = "closed" } },
             { message = "wantread", err = { kind = "timeout" } },
+            { throw = "boom", err = { kind = "response" } },
         }
         for _, case in ipairs(cases) do
-            local github, state = harness({ { result = nil, code = case.message } })
+            local github, state = harness({ { result = nil, code = case.message, throw = case.throw } })
 
             local result, err = github:blob("owner/notes", SHA, TOKEN, PATH)
 
@@ -602,17 +573,6 @@ describe("github.blob", function()
             assert.are.equal(1, state.files[1].closed)
             assert.are.same({ "set 15 -1", "request", "reset" }, state.events)
         end
-    end)
-
-    it("closes the file once and resets the timeout when the request throws", function()
-        local github, state = harness({ { result = 1, code = 200, headers = {}, body = "x", throw = "boom" } })
-
-        local result, err = github:blob("owner/notes", SHA, TOKEN, PATH)
-
-        assert.is_nil(result)
-        assert.are.same({ kind = "response" }, err)
-        assert.are.equal(1, state.files[1].closed)
-        assert.are.same({ "set 15 -1", "request", "reset" }, state.events)
     end)
 end)
 
@@ -630,6 +590,12 @@ describe("github errors", function()
     end
 
     it("never carry the token", function()
+        local function treeError(responses, repository, branch)
+            return select(2, harness(responses):tree(repository, branch, TOKEN))
+        end
+        local function blobError(responses)
+            return select(2, harness(responses):blob("owner/notes", "abcd", TOKEN, "/tmp/1.tmp"))
+        end
         local responses = {
             { result = 1, code = 401, headers = {}, body = "" },
             { result = 1, code = 403, headers = { ["x-ratelimit-remaining"] = "0" }, body = "" },
@@ -646,30 +612,15 @@ describe("github errors", function()
         }
         local errors = {}
         for _, response in ipairs(responses) do
-            local github = harness({ response, response })
-            table.insert(errors, select(2, github:tree("owner/notes", "main", TOKEN)))
-            table.insert(errors, select(2, github:blob("owner/notes", "abcd", TOKEN, "/tmp/1.tmp")))
+            table.insert(errors, treeError({ response }, "owner/notes", "main"))
+            table.insert(errors, blobError({ response }))
         end
         local broken = { result = 1, code = 200, headers = {}, body = "{x", decodeError = "Invalid value." }
-        table.insert(errors, select(2, harness({ broken }):tree("owner/notes", "main", TOKEN)))
-        table.insert(errors, select(2, harness({}):tree("owner/..", "main", TOKEN)))
-        table.insert(errors, select(2, harness({}):tree("owner/notes", "", TOKEN)))
-        table.insert(
-            errors,
-            select(2, harness({ file = { openError = "denied" } }):blob("owner/notes", "a", TOKEN, "x"))
-        )
-        table.insert(
-            errors,
-            select(
-                2,
-                harness({ { result = 1, code = 200, body = "a" }, file = { writeError = "full" } }):blob(
-                    "owner/notes",
-                    "a",
-                    TOKEN,
-                    "x"
-                )
-            )
-        )
+        table.insert(errors, treeError({ broken }, "owner/notes", "main"))
+        table.insert(errors, treeError({}, "owner/..", "main"))
+        table.insert(errors, treeError({}, "owner/notes", ""))
+        table.insert(errors, blobError({ file = { openError = "denied" } }))
+        table.insert(errors, blobError({ { result = 1, code = 200, body = "a" }, file = { writeError = "full" } }))
 
         assert.are.equal(29, #errors)
         for _, err in ipairs(errors) do
