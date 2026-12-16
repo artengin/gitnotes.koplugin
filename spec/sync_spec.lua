@@ -257,24 +257,29 @@ local function newWorld(setup)
         end,
     }
 
-    w.sha1 = function(message)
-        local result
-        if message then
-            result = hash(message)
-        else
-            local parts = {}
-            local function append(part)
-                local value = append
-                if part then
-                    table.insert(parts, part)
-                else
-                    value = hash(table.concat(parts))
-                end
-                return value
+    w.sha1 = function()
+        local parts = {}
+        local function append(part)
+            local value = append
+            if part then
+                table.insert(parts, part)
+            else
+                value = hash(table.concat(parts))
             end
-            result = append
+            return value
         end
-        return result
+        return append
+    end
+
+    function w.refuse(name, err, refused)
+        local original = w.fs[name]
+        w.fs[name] = function(from, to)
+            local ok, message = nil, err
+            if not refused(from, to) then
+                ok, message = original(from, to)
+            end
+            return ok, message
+        end
     end
 
     w.github = { blobs = {}, errors = {}, calls = {} }
@@ -696,18 +701,11 @@ describe("sync downloads", function()
         assert.is_nil(w.read(NOTES .. "/Short.md"))
         assert.is_nil(w.read(NOTES .. "/Wrong.md"))
         assert.are.same({ ["Good.md"] = good.sha }, w.manifest().files)
-        assert.are.same(
-            { NOTES .. "/Good.md" },
-            (function()
-                local list = {}
-                for name in pairs(w.files) do
-                    if name:sub(1, #NOTES + 1) == NOTES .. "/" then
-                        table.insert(list, name)
-                    end
-                end
-                return list
-            end)()
-        )
+        local names = {}
+        for name in w.fs.dir(NOTES) do
+            table.insert(names, name)
+        end
+        assert.are.same({ ".", "..", "Good.md" }, names)
     end)
 
     it("skips a Git LFS pointer, lists it with a mark and does not fetch it again", function()
@@ -751,14 +749,9 @@ describe("sync downloads", function()
         w.put(NOTES .. "/Book.pdf", "pdf")
         w.saveManifest({ ["Book.pdf"] = gitSha("pdf") })
         w.tree({ w.entry("Book.pdf", LFS_POINTER) })
-        local remove = w.fs.remove
-        w.fs.remove = function(path)
-            local ok, err = nil, "Permission denied"
-            if path ~= NOTES .. "/Book.pdf" then
-                ok, err = remove(path)
-            end
-            return ok, err
-        end
+        w.refuse("remove", "Permission denied", function(path)
+            return path == NOTES .. "/Book.pdf"
+        end)
 
         assert.are.same(summary({ anonymous = true, undeleted = { "Book.pdf" } }), w.sync())
         assert.are.equal("pdf", w.read(NOTES .. "/Book.pdf"))
@@ -869,14 +862,9 @@ describe("sync deletions", function()
         w.put(NOTES .. "/Keep.md", "keep")
         w.saveManifest({ ["Old.md"] = gitSha("old"), ["Keep.md"] = gitSha("keep") })
         w.tree({ w.entry("Keep.md", "keep") })
-        local remove = w.fs.remove
-        w.fs.remove = function(path)
-            local ok, err = nil, "Permission denied"
-            if path ~= NOTES .. "/Old.md" then
-                ok, err = remove(path)
-            end
-            return ok, err
-        end
+        w.refuse("remove", "Permission denied", function(path)
+            return path == NOTES .. "/Old.md"
+        end)
 
         assert.are.same(summary({ anonymous = true, undeleted = { "Old.md" } }), w.sync())
         assert.are.equal(gitSha("old"), w.manifest().files["Old.md"])
@@ -1150,14 +1138,9 @@ describe("sync on a file system without case", function()
         w.put(NOTES .. "/Work/Plan.sdr", "bookmarks")
         w.saveManifest({ ["Work/Plan.md"] = sha })
         w.tree({ w.entry("Work/plan.md", "x") })
-        local rename = w.fs.rename
-        w.fs.rename = function(from, to)
-            local ok, err = nil, "Input/output error"
-            if from ~= middle or to == NOTES .. "/Work/Plan.md" then
-                ok, err = rename(from, to)
-            end
-            return ok, err
-        end
+        w.refuse("rename", "Input/output error", function(from, to)
+            return from == middle and to ~= NOTES .. "/Work/Plan.md"
+        end)
 
         assert.are.same(summary({ anonymous = true, failed = { "Work/plan.md" } }), w.sync())
         assertOrder(
@@ -1370,14 +1353,9 @@ describe("sync progress and saving", function()
     it("stops when the saved manifest cannot replace the old one", function()
         local w = newWorld()
         many(w, 1)
-        local rename = w.fs.rename
-        w.fs.rename = function(from, to)
-            local ok, err = nil, "Read-only file system"
-            if to ~= MANIFEST then
-                ok, err = rename(from, to)
-            end
-            return ok, err
-        end
+        w.refuse("rename", "Read-only file system", function(_, to)
+            return to == MANIFEST
+        end)
 
         assert.are.same({ kind = "manifest", detail = "Read-only file system" }, w.sync().stop)
     end)

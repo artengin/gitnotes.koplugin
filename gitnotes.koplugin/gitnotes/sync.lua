@@ -34,14 +34,6 @@ local function extension(path)
     return path:match("(%.[^./]*)$") or ""
 end
 
-local function copy(map)
-    local result = {}
-    for name, value in pairs(map or {}) do
-        result[name] = value
-    end
-    return result
-end
-
 local function byPath(a, b)
     return a.path < b.path
 end
@@ -104,11 +96,7 @@ local function saved(sync, job)
     if ok then
         ok, err = fs.rename(temporary, sync.manifestPath)
     end
-    local stop
-    if not ok then
-        stop = { kind = "manifest", detail = err }
-    end
-    return stop
+    return not ok and { kind = "manifest", detail = err } or nil
 end
 
 local function cleanup(sync, notes)
@@ -357,8 +345,8 @@ local function apply(sync, job, selected)
         repo = GitHub.repositoryName(sync.repository),
         branch = sync.branch,
         notes = job.notes,
-        files = copy(manifest and manifest.files),
-        lfs = copy(manifest and manifest.lfs),
+        files = manifest and manifest.files or {},
+        lfs = manifest and manifest.lfs or {},
     }
     job.current = current
     job.lowered = {}

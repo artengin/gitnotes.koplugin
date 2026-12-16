@@ -60,40 +60,20 @@ describe("manifest.parse", function()
         assert.is_nil(Manifest.parse(nil))
     end)
 
-    it("rejects an empty file", function()
-        assert.is_nil(Manifest.parse(""))
-    end)
-
-    it("rejects an unknown format version", function()
-        assert.is_nil(Manifest.parse(replaced("gitnotes manifest 1", "gitnotes manifest 2")))
-    end)
-
-    it("rejects a file cut at a line boundary", function()
-        assert.is_nil(Manifest.parse(TEXT:match("^(.*\tWork/Plan%.md\n)")))
-    end)
-
-    it("rejects a file cut inside a line", function()
-        assert.is_nil(Manifest.parse(TEXT:sub(1, #TEXT - 3)))
-    end)
-
-    it("rejects a closing count that does not match the lines", function()
-        assert.is_nil(Manifest.parse(replaced("end 3", "end 2")))
-    end)
-
-    it("rejects a closing line that is not a count", function()
-        assert.is_nil(Manifest.parse(replaced("end 3", "end three")))
-    end)
-
-    it("rejects lines after the closing count", function()
-        assert.is_nil(Manifest.parse(TEXT .. NOTE .. "\tExtra.md\n"))
-    end)
-
-    it("rejects a piece of a line after the closing count", function()
-        assert.is_nil(Manifest.parse(TEXT .. NOTE))
-    end)
-
-    it("rejects a file without the last line break", function()
-        assert.is_nil(Manifest.parse(TEXT:sub(1, #TEXT - 1)))
+    it("rejects an empty, cut or damaged file", function()
+        for _, case in ipairs({
+            { "empty file", "" },
+            { "unknown format version", replaced("gitnotes manifest 1", "gitnotes manifest 2") },
+            { "cut at a line boundary", TEXT:match("^(.*\tWork/Plan%.md\n)") },
+            { "cut inside a line", TEXT:sub(1, #TEXT - 3) },
+            { "closing count that does not match the lines", replaced("end 3", "end 2") },
+            { "closing line that is not a count", replaced("end 3", "end three") },
+            { "lines after the closing count", TEXT .. NOTE .. "\tExtra.md\n" },
+            { "piece of a line after the closing count", TEXT .. NOTE },
+            { "no last line break", TEXT:sub(1, #TEXT - 1) },
+        }) do
+            assert.is_nil(Manifest.parse(case[2]), case[1])
+        end
     end)
 
     it("rejects each header line that is missing or misnamed", function()

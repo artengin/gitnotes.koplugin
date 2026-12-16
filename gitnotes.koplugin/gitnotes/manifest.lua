@@ -2,15 +2,15 @@ local Manifest = {}
 
 local VERSION = "gitnotes manifest 1"
 local HEADER = { "repo", "branch", "notes" }
-local SHA = "^" .. ("[0-9a-f]"):rep(40) .. "$"
-local LFS = "lfs"
+local RECORD = "^(" .. ("[0-9a-f]"):rep(40) .. ")\t([^\t]+)(.*)$"
+local LFS = "\tlfs"
 
 local function lines(text)
     local result = {}
     for line in text:gmatch("([^\n]*)\n") do
         table.insert(result, line)
     end
-    return result, text:sub(-1) == "\n" or text == ""
+    return result, text:sub(-1) == "\n"
 end
 
 local function header(manifest, list)
@@ -24,20 +24,11 @@ local function header(manifest, list)
 end
 
 local function record(manifest, line)
-    local fields = {}
-    for field in (line .. "\t"):gmatch("([^\t]*)\t") do
-        table.insert(fields, field)
-    end
-    local sha, path, mark = fields[1], fields[2], fields[3]
-    local valid = #fields >= 2
-        and #fields <= 3
-        and sha:match(SHA) ~= nil
-        and path ~= ""
-        and (mark == nil or mark == LFS)
-        and manifest.files[path] == nil
+    local sha, path, mark = line:match(RECORD)
+    local valid = sha ~= nil and (mark == "" or mark == LFS) and manifest.files[path] == nil
     if valid then
         manifest.files[path] = sha
-        manifest.lfs[path] = mark and true or nil
+        manifest.lfs[path] = mark == LFS or nil
     end
     return valid
 end
@@ -72,7 +63,7 @@ function Manifest.serialize(manifest)
     for _, path in ipairs(paths) do
         local line = manifest.files[path] .. "\t" .. path
         if manifest.lfs[path] then
-            line = line .. "\t" .. LFS
+            line = line .. LFS
         end
         table.insert(result, line)
     end
