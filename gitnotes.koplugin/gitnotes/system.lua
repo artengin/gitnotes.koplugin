@@ -23,4 +23,20 @@ return {
     pid = function()
         return tonumber(ffi.C.getpid())
     end,
+    github = {
+        request = function(params)
+            return require("ssl.https").request(params)
+        end,
+        decode = function(text)
+            return require("rapidjson").decode(text)
+        end,
+        setTimeout = function(block, total)
+            require("socketutil"):set_timeout(block, total)
+        end,
+        resetTimeout = function()
+            require("socketutil"):reset_timeout()
+        end,
+        open = io.open,
+        date = os.date,
+    },
 }

@@ -54,7 +54,6 @@ Standard Markdown (CommonMark and GitHub Flavored Markdown) is supported, along 
 
 ## Security
 
-- The plugin talks only to `api.github.com` and checks its certificate itself: the HTTPS client built into KOReader v2026.07.1 does not.
 - The token is stored on the device as plain text in `settings/gitnotes.token`, and the device storage is not encrypted. Anyone who connects the device over USB can read the token and the downloaded notes. Give the token read-only access to a single repository and an expiration date.
 
 ## License
