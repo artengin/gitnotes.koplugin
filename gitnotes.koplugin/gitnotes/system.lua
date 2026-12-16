@@ -6,6 +6,20 @@ local Utf8Proc = require("ffi/utf8proc")
 local util = require("util")
 require("ffi/posix_h")
 
+local function writeFile(path, data)
+    local file, err = io.open(path, "wb")
+    local ok = file ~= nil
+    if file then
+        ok, err = file:write(data)
+        if ok then
+            ok, err = ffiUtil.fsyncOpenedFile(file)
+        end
+        local closed, closeError = file:close()
+        ok, err = ok and closed, err or closeError
+    end
+    return ok or nil, err
+end
+
 return {
     fs = {
         realpath = ffiUtil.realpath,
@@ -17,7 +31,27 @@ return {
         rename = os.rename,
         remove = os.remove,
         makePath = util.makePath,
+        rmdir = lfs.rmdir,
+        size = function(path)
+            return lfs.attributes(path, "size")
+        end,
+        writeFile = writeFile,
     },
+    metadata = {
+        deleted = function(path)
+            require("docsettings").updateLocation(path)
+            require("readhistory"):fileDeleted(path)
+            require("readcollection"):removeItem(path)
+        end,
+        moved = function(from, to)
+            require("docsettings").updateLocation(from, to)
+            require("readhistory"):updateItem(from, to)
+            require("readcollection"):updateItem(from, to)
+        end,
+    },
+    online = function()
+        return require("ui/network/manager"):isConnected()
+    end,
     sha1 = sha2.sha1,
     lower = Utf8Proc.lowercase_dumb,
     pid = function()

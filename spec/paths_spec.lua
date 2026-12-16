@@ -310,3 +310,18 @@ describe("paths.select", function()
         assert.are.same({ { path = "Plan.md", reason = "size" } }, skipped)
     end)
 end)
+
+describe("paths.unsafe", function()
+    it("flags the paths that select skips as unsafe", function()
+        local paths = { "../x.md", "/etc/x.md", "a\0b.md", "a\tb.md", "a/", "a/../b.md", "a//b.md", "a\\b.md" }
+        for _, path in ipairs(paths) do
+            assert.is_true(Paths.unsafe(path), path)
+        end
+    end)
+
+    it("passes a path inside the notes folder", function()
+        for _, path in ipairs({ "Work/Plan.md", ".hidden/x.md", "é/ω.png", "a..b.md" }) do
+            assert.is_false(Paths.unsafe(path), path)
+        end
+    end)
+end)

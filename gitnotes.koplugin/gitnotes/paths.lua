@@ -58,9 +58,13 @@ local function extension(path)
     return (path:match("%.([^./]+)$") or ""):lower()
 end
 
+function Paths.unsafe(path)
+    return path:find("[%z\1-\31\127\\]") ~= nil or anySegment(path, isUnsafeSegment)
+end
+
 local function rejection(entry)
     local reason
-    if entry.path:find("[%z\1-\31\127\\]") or anySegment(entry.path, isUnsafeSegment) then
+    if Paths.unsafe(entry.path) then
         reason = "unsafe"
     elseif entry.mode == SYMLINK_MODE then
         reason = "link"

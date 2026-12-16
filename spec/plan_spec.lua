@@ -144,16 +144,14 @@ describe("plan.build", function()
         )
     end)
 
-    it("starts from scratch and asks first when the repository is another one", function()
+    it("asks first when the repository is another one and keeps the files with the same SHA", function()
         local note, added = entry("Note.md", "aaaa"), entry("New.md", "cccc")
 
         assert.are.same(
             {
                 actions = {
-                    { kind = "delete", path = "Note.md" },
                     { kind = "delete", path = "Old.md" },
                     { kind = "download", entry = added },
-                    { kind = "download", entry = note },
                 },
                 confirm = true,
             },
@@ -165,23 +163,48 @@ describe("plan.build", function()
         )
     end)
 
-    it("starts from scratch and asks first when the branch is another one", function()
-        local note = entry("Note.md", "aaaa")
+    it("asks first when the branch is another one and downloads what differs", function()
+        local note, changed = entry("Note.md", "aaaa"), entry("Plan.md", "dddd")
 
         assert.are.same(
-            {
-                actions = {
-                    { kind = "delete", path = "Note.md" },
-                    { kind = "download", entry = note },
-                },
-                confirm = true,
-            },
+            { actions = { { kind = "download", entry = changed } }, confirm = true },
             Plan.build(
-                { note },
+                { note, changed },
+                { repo = SOURCE.repo, branch = "draft", files = { ["Note.md"] = "aaaa", ["Plan.md"] = "bbbb" } },
+                SOURCE,
+                present
+            )
+        )
+    end)
+
+    it("asks first even when the other source has the very same files", function()
+        assert.are.same(
+            { actions = {}, confirm = true },
+            Plan.build(
+                { entry("Note.md", "aaaa") },
                 { repo = SOURCE.repo, branch = "draft", files = { ["Note.md"] = "aaaa" } },
                 SOURCE,
                 present
             )
+        )
+    end)
+
+    it("takes a name with the .git tail for the same repository", function()
+        assert.are.same(
+            { actions = {}, confirm = false },
+            Plan.build(
+                { entry("Note.md", "aaaa") },
+                { repo = "artengin/notes.git", branch = "main", files = { ["Note.md"] = "aaaa" } },
+                { repo = "Artengin/Notes", branch = "main" },
+                present
+            )
+        )
+        assert.are.same(
+            { actions = {}, confirm = false },
+            Plan.build({ entry("Note.md", "aaaa") }, manifest({ ["Note.md"] = "aaaa" }), {
+                repo = "artengin/notes.git",
+                branch = "main",
+            }, present)
         )
     end)
 
@@ -201,13 +224,7 @@ describe("plan.build", function()
         local note = entry("Note.md", "aaaa")
 
         assert.are.same(
-            {
-                actions = {
-                    { kind = "delete", path = "Note.md" },
-                    { kind = "download", entry = note },
-                },
-                confirm = true,
-            },
+            { actions = {}, confirm = true },
             Plan.build(
                 { note },
                 { repo = SOURCE.repo, branch = "Main", files = { ["Note.md"] = "aaaa" } },
@@ -233,13 +250,7 @@ describe("plan.build", function()
         local note = entry("Note.md", "aaaa")
 
         assert.are.same(
-            {
-                actions = {
-                    { kind = "delete", path = "Note.md" },
-                    { kind = "download", entry = note },
-                },
-                confirm = true,
-            },
+            { actions = {}, confirm = true },
             Plan.build(
                 { note },
                 manifest({ ["Note.md"] = "aaaa" }),
