@@ -1,3 +1,7 @@
+local Text = require("gitnotes/text")
+
+local startsWith, segments, trimmed = Text.startsWith, Text.segments, Text.trimmed
+
 local Vault = {}
 Vault.__index = Vault
 
@@ -24,20 +28,8 @@ local function basename(path)
     return path:match("[^/]*$")
 end
 
-local function segments(path)
-    local result = {}
-    for segment in (path .. "/"):gmatch("([^/]*)/") do
-        table.insert(result, segment)
-    end
-    return result
-end
-
 local function dirname(path)
     return path:match("^(.*)/") or ""
-end
-
-local function startsWith(text, prefix)
-    return text:sub(1, #prefix) == prefix
 end
 
 local function endsWith(text, suffix)
@@ -155,10 +147,6 @@ local function decoded(target)
         result = target:gsub("%%%x%x", unescape)
     end
     return result
-end
-
-local function trimmed(text)
-    return text:match("^%s*(.*%S)") or ""
 end
 
 function Vault.new(paths, lower)

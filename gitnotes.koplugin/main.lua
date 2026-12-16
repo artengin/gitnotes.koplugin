@@ -298,13 +298,64 @@ local function editText(title, value, hint, accept, touchmenu)
     dialog:onShowKeyboard()
 end
 
+local function editRepository(touchmenu)
+    editText(_("Repository"), config:repository(), "owner/name", function(text)
+        local message
+        if GitHub.repositoryName(text) then
+            config:setRepository(text)
+        else
+            message = _("Enter the repository as owner/name, for example artengin/notes.")
+        end
+        return message
+    end, touchmenu)
+end
+
+local function editBranch(touchmenu)
+    editText(_("Branch"), config:branch(), "main", function(text)
+        local message
+        if text ~= "" then
+            config:setBranch(text)
+        else
+            message = _("Enter the branch name.")
+        end
+        return message
+    end, touchmenu)
+end
+
+local function chooseNotesDir(touchmenu)
+    UIManager:show(PathChooser:new({
+        select_file = false,
+        path = ffiUtil.realpath(config:notesDir()) or ffiUtil.realpath(data_dir),
+        onConfirm = function(path)
+            local real, err = Sync.notesFolder(System.fs, path, data_dir)
+            if real then
+                config:setNotesDir(path)
+                touchmenu:updateItems()
+            else
+                err.dir = path
+                showText(stopText(err, {}))
+            end
+        end,
+    }))
+end
+
+local function showStatus()
+    local reason = select(2, config:token())
+    showText(table.concat({
+        T(_("Repository: %1"), config:repository() or _("not set")),
+        T(_("Branch: %1"), config:branch()),
+        T(_("Notes folder: %1"), config:notesDir()),
+        T(_("Token file: %1"), config:tokenPath()),
+        TOKEN_STATES[reason or "found"],
+    }, "\n"))
+end
+
 local GitNotes = WidgetContainer:extend({
     name = "gitnotes",
     is_doc_only = false,
 })
 
 function GitNotes:init()
-    self.config = config
     local document = self.ui.document
     local css = document and self.ui.styletweak and readFile(self.path .. "/notes.css")
     if css then
@@ -333,38 +384,30 @@ function GitNotes:addToMainMenu(menu_items)
             },
             {
                 text_func = function()
-                    return T(_("Repository: %1"), self.config:repository() or _("not set"))
+                    return T(_("Repository: %1"), config:repository() or _("not set"))
                 end,
                 keep_menu_open = true,
-                callback = function(touchmenu)
-                    self:editRepository(touchmenu)
-                end,
+                callback = editRepository,
             },
             {
                 text_func = function()
-                    return T(_("Branch: %1"), self.config:branch())
+                    return T(_("Branch: %1"), config:branch())
                 end,
                 keep_menu_open = true,
-                callback = function(touchmenu)
-                    self:editBranch(touchmenu)
-                end,
+                callback = editBranch,
             },
             {
                 text_func = function()
-                    return T(_("Notes folder: %1"), self.config:notesDir())
+                    return T(_("Notes folder: %1"), config:notesDir())
                 end,
                 keep_menu_open = true,
-                callback = function(touchmenu)
-                    self:chooseNotesDir(touchmenu)
-                end,
+                callback = chooseNotesDir,
                 separator = true,
             },
             {
                 text = _("Status"),
                 keep_menu_open = true,
-                callback = function()
-                    self:showStatus()
-                end,
+                callback = showStatus,
             },
         },
     }
@@ -386,7 +429,7 @@ function GitNotes:synchronize()
 end
 
 function GitNotes:openNotes()
-    local real, err = Sync.notesFolder(System.fs, self.config:notesDir(), data_dir)
+    local real, err = Sync.notesFolder(System.fs, config:notesDir(), data_dir)
     if real then
         local FileManager = require("apps/filemanager/filemanager")
         if self.ui.document then
@@ -398,58 +441,6 @@ function GitNotes:openNotes()
     else
         showText(stopText(err, {}))
     end
-end
-
-function GitNotes:editRepository(touchmenu)
-    editText(_("Repository"), self.config:repository(), "owner/name", function(text)
-        local message
-        if GitHub.repositoryName(text) then
-            self.config:setRepository(text)
-        else
-            message = _("Enter the repository as owner/name, for example artengin/notes.")
-        end
-        return message
-    end, touchmenu)
-end
-
-function GitNotes:editBranch(touchmenu)
-    editText(_("Branch"), self.config:branch(), "main", function(text)
-        local message
-        if text ~= "" then
-            self.config:setBranch(text)
-        else
-            message = _("Enter the branch name.")
-        end
-        return message
-    end, touchmenu)
-end
-
-function GitNotes:chooseNotesDir(touchmenu)
-    UIManager:show(PathChooser:new({
-        select_file = false,
-        path = ffiUtil.realpath(self.config:notesDir()) or ffiUtil.realpath(data_dir),
-        onConfirm = function(path)
-            local real, err = Sync.notesFolder(System.fs, path, data_dir)
-            if real then
-                self.config:setNotesDir(path)
-                touchmenu:updateItems()
-            else
-                err.dir = path
-                showText(stopText(err, {}))
-            end
-        end,
-    }))
-end
-
-function GitNotes:showStatus()
-    local reason = select(2, self.config:token())
-    showText(table.concat({
-        T(_("Repository: %1"), self.config:repository() or _("not set")),
-        T(_("Branch: %1"), self.config:branch()),
-        T(_("Notes folder: %1"), self.config:notesDir()),
-        T(_("Token file: %1"), self.config:tokenPath()),
-        TOKEN_STATES[reason or "found"],
-    }, "\n"))
 end
 
 return GitNotes

@@ -1,3 +1,7 @@
+local Text = require("gitnotes/text")
+
+local segments, extension, byPath = Text.segments, Text.extension, Text.byPath
+
 local Paths = {}
 
 local SYMLINK_MODE = "120000"
@@ -22,14 +26,6 @@ local EXTENSIONS = {
 
 Paths.EXTENSIONS = EXTENSIONS
 
-local function segments(path)
-    local result = {}
-    for segment in (path .. "/"):gmatch("([^/]*)/") do
-        table.insert(result, segment)
-    end
-    return result
-end
-
 local function anySegment(path, predicate)
     local found = false
     for _, segment in ipairs(segments(path)) do
@@ -52,10 +48,6 @@ end
 
 local function isLongSegment(segment)
     return #segment > MAX_NAME_BYTES
-end
-
-local function extension(path)
-    return (path:match("%.([^./]+)$") or ""):lower()
 end
 
 function Paths.unsafe(path)
@@ -82,10 +74,6 @@ local function rejection(entry)
         reason = "size"
     end
     return reason
-end
-
-local function byPath(a, b)
-    return a.path < b.path
 end
 
 function Paths.select(entries, lower)
