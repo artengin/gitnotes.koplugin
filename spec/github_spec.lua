@@ -629,3 +629,17 @@ describe("github errors", function()
         end
     end)
 end)
+
+describe("github.repositoryName", function()
+    it("gives the name that requests use, without the .git tail", function()
+        assert.are.equal("owner/notes", GitHub.repositoryName("owner/notes"))
+        assert.are.equal("Owner/Notes", GitHub.repositoryName("Owner/Notes.git"))
+    end)
+
+    it("rejects what a request would reject", function()
+        for _, repository in ipairs({ "owner", "owner/notes/x", "owner/..", "o_wner/notes", "owner/.git", "" }) do
+            assert.is_nil(GitHub.repositoryName(repository), repository)
+        end
+        assert.is_nil(GitHub.repositoryName(nil))
+    end)
+end)

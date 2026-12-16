@@ -20,7 +20,7 @@ local NETWORK_KINDS = {
 local MAX_OWNER = 39
 local MAX_NAME = 100
 
-local function repositoryName(repository)
+function GitHub.repositoryName(repository)
     local owner, name = (repository or ""):match("^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$")
     local result
     if owner then
@@ -125,7 +125,7 @@ local function treeOf(data)
 end
 
 local function fetchTree(github, repository, branch, token)
-    local name = repositoryName(repository)
+    local name = GitHub.repositoryName(repository)
     local result, err
     if not name then
         err = { kind = "repository" }
@@ -143,7 +143,7 @@ local function fetchTree(github, repository, branch, token)
 end
 
 local function fetchBlob(github, repository, sha, token, path)
-    local name = repositoryName(repository)
+    local name = GitHub.repositoryName(repository)
     local result, err
     if not name then
         err = { kind = "repository" }

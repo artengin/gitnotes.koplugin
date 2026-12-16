@@ -1,0 +1,455 @@
+local GitHub = require("gitnotes/github")
+local Manifest = require("gitnotes/manifest")
+local Paths = require("gitnotes/paths")
+local Plan = require("gitnotes/plan")
+
+local Sync = {}
+Sync.__index = Sync
+
+local CHUNK = 65536
+local SAVE_EVERY = 20
+local LFS_SIZE = 1024
+local LFS_PREFIX = "version https://git-lfs.github.com/spec/v1"
+local FILE_ERRORS = { http = true }
+local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
+local CACHE_TEMPORARY = "%.tmp$"
+
+local function withSlash(dir)
+    local result = dir
+    if dir:sub(-1) ~= "/" then
+        result = dir .. "/"
+    end
+    return result
+end
+
+local function startsWith(text, prefix)
+    return text:sub(1, #prefix) == prefix
+end
+
+local function dirname(path)
+    return path:match("^(.*)/")
+end
+
+local function extension(path)
+    return path:match("(%.[^./]*)$") or ""
+end
+
+local function copy(map)
+    local result = {}
+    for name, value in pairs(map or {}) do
+        result[name] = value
+    end
+    return result
+end
+
+local function byPath(a, b)
+    return a.path < b.path
+end
+
+local function readAll(fs, path)
+    local content
+    local file = fs.open(path, "rb")
+    if file then
+        content = file:read("*a")
+        file:close()
+    end
+    return content
+end
+
+local function blobSha(sync, path)
+    local fs = sync.fs
+    local size = fs.size(path)
+    local file = size and fs.open(path, "rb")
+    local result
+    if file then
+        local append = sync.sha1()
+        append("blob " .. size .. "\0")
+        local chunk = file:read(CHUNK)
+        while chunk do
+            append(chunk)
+            chunk = file:read(CHUNK)
+        end
+        file:close()
+        result = append()
+    end
+    return result
+end
+
+local function record(current, path, sha, lfs)
+    current.files[path] = sha
+    current.lfs[path] = lfs or nil
+end
+
+local function forget(current, path)
+    current.files[path] = nil
+    current.lfs[path] = nil
+end
+
+local function prune(fs, root, dir)
+    local at = dir
+    while at and fs.rmdir(root .. "/" .. at) do
+        at = dirname(at)
+    end
+end
+
+local function dropCopy(sync, path)
+    sync.fs.remove(sync.cacheDir .. "/" .. path)
+    prune(sync.fs, sync.cacheDir, dirname(path))
+end
+
+local function saved(sync, job)
+    local fs = sync.fs
+    local temporary = sync.manifestPath .. ".tmp"
+    local ok, err = fs.writeFile(temporary, Manifest.serialize(job.current))
+    if ok then
+        ok, err = fs.rename(temporary, sync.manifestPath)
+    end
+    local stop
+    if not ok then
+        stop = { kind = "manifest", detail = err }
+    end
+    return stop
+end
+
+local function cleanup(sync, notes)
+    local fs = sync.fs
+    for _, place in ipairs({ { notes, NOTES_TEMPORARY }, { sync.cacheDir, CACHE_TEMPORARY } }) do
+        local names = {}
+        if fs.mode(place[1]) == "directory" then
+            for name in fs.dir(place[1]) do
+                if name:match(place[2]) then
+                    table.insert(names, name)
+                end
+            end
+        end
+        for _, name in ipairs(names) do
+            fs.remove(place[1] .. "/" .. name)
+        end
+    end
+end
+
+local function removed(sync, job, path, present)
+    local fs = sync.fs
+    local full = job.notes .. "/" .. path
+    sync.metadata.deleted(full)
+    local ok = not present or fs.remove(full)
+    if ok then
+        dropCopy(sync, path)
+        prune(fs, job.notes, dirname(path))
+    end
+    return ok
+end
+
+local function delete(sync, job, path)
+    local fs, current, summary = sync.fs, job.current, job.summary
+    local full = job.notes .. "/" .. path
+    job.done = job.done + 1
+    if Paths.unsafe(path) or current.lfs[path] then
+        forget(current, path)
+    else
+        local present = fs.mode(full) == "file"
+        if present and blobSha(sync, full) ~= current.files[path] then
+            table.insert(summary.modified, path)
+        elseif removed(sync, job, path, present) then
+            forget(current, path)
+            summary.deleted = summary.deleted + 1
+        else
+            table.insert(summary.undeleted, path)
+        end
+    end
+end
+
+local function renamed(sync, from, to, middle)
+    local fs = sync.fs
+    local hops = { from, to }
+    if middle then
+        hops = { from, middle, to }
+    end
+    local ok = fs.makePath(dirname(to))
+    local at = 1
+    while ok and at < #hops do
+        ok = fs.rename(hops[at], hops[at + 1])
+        if ok then
+            sync.metadata.moved(hops[at], hops[at + 1])
+            at = at + 1
+        end
+    end
+    if at > 1 and not ok and fs.rename(hops[at], from) then
+        sync.metadata.moved(hops[at], from)
+    end
+    return ok
+end
+
+local function relocate(sync, job, move, later)
+    local fs, entry = sync.fs, move.entry
+    local from, to = job.notes .. "/" .. move.from, job.notes .. "/" .. entry.path
+    local caseOnly = sync.lower(move.from) == sync.lower(entry.path)
+    local movable = fs.mode(from) == "file" and (caseOnly or fs.mode(to) == nil) and blobSha(sync, from) == entry.sha
+    if movable then
+        local middle = caseOnly and dirname(from) .. "/.gitnotes-" .. entry.sha .. extension(entry.path) or nil
+        job.done = job.done + 2
+        if renamed(sync, from, to, middle) then
+            dropCopy(sync, move.from)
+            prune(fs, job.notes, dirname(move.from))
+            forget(job.current, move.from)
+            record(job.current, entry.path, entry.sha)
+            job.summary.moved = job.summary.moved + 1
+        else
+            table.insert(job.summary.failed, entry.path)
+        end
+    else
+        delete(sync, job, move.from)
+        table.insert(later, entry)
+    end
+end
+
+local function fetched(sync, job, entry, existing)
+    local fs, summary = sync.fs, job.summary
+    local full = job.notes .. "/" .. entry.path
+    local temporary = job.notes .. "/.gitnotes-" .. entry.sha .. ".tmp"
+    local ok, err = sync.github:blob(sync.repository, entry.sha, job.token, temporary)
+    local placed, stop = false, nil
+    if ok then
+        local size = fs.size(temporary)
+        if size ~= entry.size or blobSha(sync, temporary) ~= entry.sha then
+            table.insert(summary.failed, entry.path)
+        elseif size < LFS_SIZE and startsWith(readAll(fs, temporary) or "", LFS_PREFIX) then
+            if not existing or removed(sync, job, entry.path, true) then
+                record(job.current, entry.path, entry.sha, true)
+            else
+                table.insert(summary.undeleted, entry.path)
+            end
+        else
+            placed = fs.makePath(dirname(full)) and fs.rename(temporary, full)
+            if placed then
+                record(job.current, entry.path, entry.sha)
+                summary.downloaded = summary.downloaded + 1
+            else
+                table.insert(summary.failed, entry.path)
+            end
+        end
+    elseif FILE_ERRORS[err.kind] then
+        table.insert(summary.failed, entry.path)
+    else
+        stop = err
+    end
+    if not placed then
+        fs.remove(temporary)
+    end
+    return stop
+end
+
+local function knownSha(sync, job, path)
+    local other = job.lowered[sync.lower(path)]
+    return job.current.files[path] or (other and job.current.files[other])
+end
+
+local function download(sync, job, entry)
+    local fs, current = sync.fs, job.current
+    local full = job.notes .. "/" .. entry.path
+    job.done = job.done + 1
+    local stop
+    local existing = fs.mode(full) == "file" and blobSha(sync, full)
+    local known = existing and knownSha(sync, job, entry.path)
+    if existing == entry.sha then
+        record(current, entry.path, entry.sha)
+    elseif existing and known and existing ~= known then
+        table.insert(job.summary.modified, entry.path)
+    else
+        stop = fetched(sync, job, entry, existing)
+    end
+    return stop
+end
+
+local function paired(job, plan)
+    local current = job.current
+    local deletes, downloads, sources = {}, {}, {}
+    for _, action in ipairs(plan.actions) do
+        if action.kind == "delete" then
+            table.insert(deletes, action.path)
+        else
+            table.insert(downloads, action.entry)
+        end
+    end
+    for _, path in ipairs(deletes) do
+        local sha = current.files[path]
+        if not Paths.unsafe(path) then
+            sources[sha] = sources[sha] or {}
+            table.insert(sources[sha], path)
+        end
+    end
+    local moves, rest, used = {}, {}, {}
+    for _, entry in ipairs(downloads) do
+        local from = sources[entry.sha] and table.remove(sources[entry.sha], 1)
+        if from then
+            used[from] = true
+            table.insert(moves, { from = from, entry = entry })
+        else
+            table.insert(rest, entry)
+        end
+    end
+    local remaining = {}
+    for _, path in ipairs(deletes) do
+        if not used[path] then
+            table.insert(remaining, path)
+        end
+    end
+    return remaining, moves, rest
+end
+
+local function step(sync, job, action)
+    local stop
+    if sync.progress(job.done + 1, job.total) then
+        stop = action()
+    else
+        stop = { kind = "cancelled" }
+    end
+    return stop
+end
+
+local function execute(sync, job, plan)
+    local deletes, moves, downloads = paired(job, plan)
+    job.total, job.done = #plan.actions, 0
+    local stop
+    for _, path in ipairs(deletes) do
+        stop = stop or step(sync, job, function()
+            delete(sync, job, path)
+        end)
+    end
+    for _, move in ipairs(moves) do
+        stop = stop or step(sync, job, function()
+            relocate(sync, job, move, downloads)
+        end)
+    end
+    stop = stop or saved(sync, job)
+    table.sort(downloads, byPath)
+    for index, entry in ipairs(downloads) do
+        stop = stop
+            or step(sync, job, function()
+                local err = download(sync, job, entry)
+                if not err and index % SAVE_EVERY == 0 then
+                    err = saved(sync, job)
+                end
+                return err
+            end)
+    end
+    local final = saved(sync, job)
+    return stop or final
+end
+
+local function addLfs(summary, current)
+    for path in pairs(current.lfs) do
+        table.insert(summary.skipped, { path = path, reason = "lfs" })
+    end
+    table.sort(summary.skipped, byPath)
+end
+
+local function apply(sync, job, selected)
+    local fs, summary = sync.fs, job.summary
+    summary.downloaded, summary.moved, summary.deleted = 0, 0, 0
+    summary.modified, summary.failed, summary.undeleted = {}, {}, {}
+    local manifest = Manifest.parse(readAll(fs, sync.manifestPath))
+    if manifest and manifest.notes ~= job.notes then
+        summary.previous = manifest.notes
+        manifest = nil
+    end
+    local current = {
+        repo = GitHub.repositoryName(sync.repository),
+        branch = sync.branch,
+        notes = job.notes,
+        files = copy(manifest and manifest.files),
+        lfs = copy(manifest and manifest.lfs),
+    }
+    job.current = current
+    job.lowered = {}
+    for path in pairs(current.files) do
+        job.lowered[sync.lower(path)] = path
+    end
+    local plan = Plan.build(selected, manifest, current, function(path)
+        return current.lfs[path] or fs.mode(job.notes .. "/" .. path) == "file"
+    end)
+    local stop
+    if
+        plan.confirm
+        and not sync.confirm(
+            { repo = manifest.repo, branch = manifest.branch },
+            { repo = current.repo, branch = current.branch }
+        )
+    then
+        stop = { kind = "declined" }
+    else
+        cleanup(sync, job.notes)
+        stop = execute(sync, job, plan)
+        addLfs(summary, current)
+    end
+    return stop
+end
+
+local function preflight(sync)
+    local token, reason = sync.token()
+    local err
+    if not GitHub.repositoryName(sync.repository) then
+        err = { kind = "repository" }
+    elseif reason == "empty" or reason == "invalid" then
+        err = { kind = "token", reason = reason }
+    elseif not sync.online() then
+        err = { kind = "offline" }
+    end
+    return token, err
+end
+
+local function fetch(sync, token, summary)
+    local tree, err = sync.github:tree(sync.repository, sync.branch, token)
+    local selected
+    if tree and tree.truncated then
+        err = { kind = "truncated" }
+    elseif tree then
+        local ok, chosen, skipped = pcall(Paths.select, tree.entries, sync.lower)
+        if not ok then
+            err = { kind = "response" }
+        else
+            selected, summary.skipped = chosen, skipped
+            if #chosen == 0 then
+                err = { kind = "nothing" }
+            end
+        end
+    end
+    return selected, err
+end
+
+function Sync.new(options)
+    return setmetatable(options, Sync)
+end
+
+function Sync.notesFolder(fs, dir, dataDir)
+    local made = fs.makePath(dir)
+    local real = made and fs.realpath(dir) or nil
+    local data = fs.realpath(dataDir)
+    local err
+    if not real then
+        err = { kind = "notes", reason = "create" }
+    elseif not data or startsWith(withSlash(data), withSlash(real)) then
+        err = { kind = "notes", reason = "data" }
+        real = nil
+    end
+    return real, err
+end
+
+function Sync:run()
+    local token, stop = preflight(self)
+    local summary = { anonymous = token == nil }
+    local selected, notes
+    if not stop then
+        selected, stop = fetch(self, token, summary)
+    end
+    if not stop then
+        notes, stop = Sync.notesFolder(self.fs, self.notesDir, self.dataDir)
+    end
+    if not stop then
+        stop = apply(self, { token = token, notes = notes, summary = summary }, selected)
+    end
+    summary.stop = stop
+    return summary
+end
+
+return Sync
