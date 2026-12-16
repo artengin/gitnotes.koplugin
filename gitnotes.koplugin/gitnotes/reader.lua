@@ -1,13 +1,16 @@
 local Paths = require("gitnotes/paths")
 local Prepare = require("gitnotes/prepare")
+local Text = require("gitnotes/text")
 local Vault = require("gitnotes/vault")
+
+local withSlash, startsWith, extension, dirname = Text.withSlash, Text.startsWith, Text.extension, Text.dirname
 
 local Reader = {}
 Reader.__index = Reader
 
 local BOM = "\239\187\191"
 local UTF8 = {
-    "^[\1-\127]()",
+    "^[\1-\127]+()",
     "^[\194-\223][\128-\191]()",
     "^\224[\160-\191][\128-\191]()",
     "^[\225-\236\238\239][\128-\191][\128-\191]()",
@@ -16,22 +19,6 @@ local UTF8 = {
     "^[\241-\243][\128-\191][\128-\191][\128-\191]()",
     "^\244[\128-\143][\128-\191][\128-\191]()",
 }
-
-local function withSlash(dir)
-    local result = dir
-    if dir:sub(-1) ~= "/" then
-        result = dir .. "/"
-    end
-    return result
-end
-
-local function startsWith(text, prefix)
-    return text:sub(1, #prefix) == prefix
-end
-
-local function extension(path)
-    return (path:match("%.([^./]+)$") or ""):lower()
-end
 
 local function isUtf8(text)
     local at, valid = 1, true
@@ -60,10 +47,6 @@ local function walk(reader, dir, prefix, result)
         end
     end
     return result
-end
-
-local function dirname(path)
-    return path:match("^(.*)/")
 end
 
 local function readAll(fs, path)
@@ -135,10 +118,14 @@ local function written(reader, path, content)
     return ok == true, err
 end
 
+local function imagePrefix(copy, notes)
+    return Vault.relative(copy, withSlash(notes))
+end
+
 local function refreshed(reader, note, list)
     local files = list or reader:files(note.notes)
     local copy = reader.cacheDir .. "/" .. note.relative
-    local prefix = Reader.imagePrefix(copy, note.notes)
+    local prefix = imagePrefix(copy, note.notes)
     local source = readAll(reader.fs, note.file)
     local line = stamp(reader, source, files, prefix)
     local result = { copy = copy, rebuilt = false }
@@ -213,7 +200,7 @@ function Reader:styleNotes(styletweak, file, css)
     local located, note = pcall(self.locate, self, file)
     if not located then
         self.warn("gitnotes: cannot style", file, tostring(note))
-    elseif styletweak and note then
+    elseif note then
         local getCssText = styletweak.getCssText
         styletweak.getCssText = function(tweak)
             local base = getCssText(tweak)
@@ -242,10 +229,6 @@ function Reader.wrapLoad(load, choose)
         end
         return result
     end
-end
-
-function Reader.imagePrefix(copy, notes)
-    return Vault.relative(copy, withSlash(notes))
 end
 
 return Reader

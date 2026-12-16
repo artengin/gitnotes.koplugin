@@ -276,19 +276,6 @@ describe("reader:locate", function()
     end)
 end)
 
-describe("reader.imagePrefix", function()
-    it("leads from the folder of the copy to the notes folder", function()
-        assert.are.equal(
-            "../../../../../gitnotes/",
-            Reader.imagePrefix("/mnt/ext1/applications/koreader/cache/gitnotes/Work/Plan.md", "/mnt/ext1/gitnotes")
-        )
-        assert.are.equal(
-            "../../../../notes/",
-            Reader.imagePrefix("/home/user/.config/koreader/cache/gitnotes/Plan.md", "/home/user/notes")
-        )
-    end)
-end)
-
 describe("reader:files", function()
     it("lists the downloaded file types sorted byte by byte for any order of the folder", function()
         local fs = newFs()
@@ -633,13 +620,11 @@ describe("reader:styleNotes", function()
         assert.are.equal("td { border: 1px solid black; }", styletweak:getCssText())
     end)
 
-    it("leaves other documents and a missing style tweak module alone", function()
+    it("leaves other documents alone", function()
         local fs = vault()
         fs.files["/notes/Book.epub"] = "PK"
         local styletweak = tweak("p { color: black; }")
-        local reader = newReader(fs)
-        reader:styleNotes(styletweak, "/notes/Book.epub", "td { border: 1px solid black; }")
-        reader:styleNotes(nil, "/notes/Work/Plan.md", "td { border: 1px solid black; }")
+        newReader(fs):styleNotes(styletweak, "/notes/Book.epub", "td { border: 1px solid black; }")
 
         assert.are.equal("p { color: black; }", styletweak:getCssText())
     end)

@@ -1,10 +1,7 @@
 local GitHub = require("gitnotes/github")
+local byPath = require("gitnotes/text").byPath
 
 local Plan = {}
-
-local function byPath(a, b)
-    return a.path < b.path
-end
 
 local function byEntryPath(a, b)
     return a.entry.path < b.entry.path

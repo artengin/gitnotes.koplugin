@@ -2,6 +2,9 @@ local GitHub = require("gitnotes/github")
 local Manifest = require("gitnotes/manifest")
 local Paths = require("gitnotes/paths")
 local Plan = require("gitnotes/plan")
+local Text = require("gitnotes/text")
+
+local withSlash, startsWith, dirname, byPath = Text.withSlash, Text.startsWith, Text.dirname, Text.byPath
 
 local Sync = {}
 Sync.__index = Sync
@@ -14,28 +17,8 @@ local FILE_ERRORS = { http = true }
 local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
 local CACHE_TEMPORARY = "%.tmp$"
 
-local function withSlash(dir)
-    local result = dir
-    if dir:sub(-1) ~= "/" then
-        result = dir .. "/"
-    end
-    return result
-end
-
-local function startsWith(text, prefix)
-    return text:sub(1, #prefix) == prefix
-end
-
-local function dirname(path)
-    return path:match("^(.*)/")
-end
-
 local function extension(path)
     return path:match("(%.[^./]*)$") or ""
-end
-
-local function byPath(a, b)
-    return a.path < b.path
 end
 
 local function readAll(fs, path)

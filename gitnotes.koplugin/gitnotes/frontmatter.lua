@@ -1,11 +1,9 @@
+local trimmed = require("gitnotes/text").trimmed
+
 local FrontMatter = {}
 
 local PLAIN = "[\\`*_%[%]~$|<&]"
 local ENTITIES = { ["<"] = "&lt;", ["&"] = "&amp;" }
-
-local function trimmed(text)
-    return text:match("^%s*(.*%S)") or ""
-end
 
 local function plain(text)
     return (text:gsub(PLAIN, function(char)

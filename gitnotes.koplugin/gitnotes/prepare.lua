@@ -1,7 +1,10 @@
 local Blocks = require("gitnotes/blocks")
 local FrontMatter = require("gitnotes/frontmatter")
 local Html = require("gitnotes/html")
+local Text = require("gitnotes/text")
 local Vault = require("gitnotes/vault")
+
+local trimmed, extension = Text.trimmed, Text.extension
 
 local Prepare = {}
 
@@ -34,10 +37,6 @@ local DROPPED = {
 local function split(line)
     local ending = line:sub(-2) == "\r\n" and "\r\n" or line:sub(-1) == "\n" and "\n" or ""
     return line:sub(1, #line - #ending), ending
-end
-
-local function trimmed(text)
-    return text:match("^%s*(.*%S)") or ""
 end
 
 local function slug(lower, text)
@@ -93,8 +92,7 @@ local function address(from, found, id)
 end
 
 local function isImage(path)
-    local extension = (path:match("%.([^./]*)$") or ""):lower()
-    return IMAGES[extension] ~= nil
+    return IMAGES[extension(path)] ~= nil
 end
 
 local function attribute(text)
