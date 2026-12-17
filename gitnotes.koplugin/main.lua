@@ -223,6 +223,7 @@ local function synchronize()
         fs = System.fs,
         sha1 = System.sha1,
         lower = System.lower,
+        clock = System.clock,
         github = GitHub.new(System.github),
         unpacker = System.unpacker,
         metadata = System.metadata,

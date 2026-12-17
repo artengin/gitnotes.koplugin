@@ -15,6 +15,7 @@ local ARCHIVE_FROM = 20
 local ARCHIVE_NAME = ".gitnotes-archive.tmp"
 local MEGABYTE = 1048576
 local LFS_SIZE = 1024
+local PROGRESS_EVERY = 1
 local LFS_PREFIX = "version https://git-lfs.github.com/spec/v1"
 local FILE_ERRORS = { http = true }
 local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
@@ -294,11 +295,14 @@ local function paired(job, plan)
 end
 
 local function step(sync, job, action)
-    local stop
-    if sync.progress(job.done + 1, job.total) then
+    local due = not job.shownAt or sync.clock() - job.shownAt >= PROGRESS_EVERY
+    local going = not due or sync.progress(job.done + 1, job.total)
+    if due then
+        job.shownAt = sync.clock()
+    end
+    local stop = { kind = "cancelled" }
+    if going then
         stop = action()
-    else
-        stop = { kind = "cancelled" }
     end
     return stop
 end

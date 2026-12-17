@@ -36,6 +36,14 @@ local function sidecar(path)
     return (path:gsub("%.[^./]*$", "")) .. ".sdr"
 end
 
+local function clockOf(times)
+    local calls = 0
+    return function()
+        calls = calls + 1
+        return times[calls]
+    end
+end
+
 local function newWorld(setup)
     local w = {
         files = {},
@@ -48,6 +56,7 @@ local function newWorld(setup)
         confirms = {},
         caseless = setup and setup.caseless,
         steps = 0,
+        seconds = 0,
         online = true,
         accept = true,
         token = nil,
@@ -368,6 +377,10 @@ local function newWorld(setup)
             fs = w.fs,
             sha1 = w.sha1,
             lower = string.lower,
+            clock = function()
+                w.seconds = w.seconds + 1
+                return w.seconds
+            end,
             github = w.github,
             unpacker = w.unpacker,
             downloading = function(megabytes)
@@ -1661,6 +1674,33 @@ describe("sync progress and saving", function()
         assert.are.same({ { 1, 4 }, { 2, 4 }, { 4, 4 } }, w.progress)
     end)
 
+    it("reports progress once when the clock stands and still does every action", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Gone.md", "gone")
+        w.put(NOTES .. "/Old.md", "moved")
+        w.saveManifest({ ["Gone.md"] = gitSha("gone"), ["Old.md"] = gitSha("moved") })
+        w.tree({ w.entry("A.md", "a"), w.entry("B.md", "b"), w.entry("New.md", "moved") })
+
+        local result = w.sync({
+            clock = function()
+                return 7
+            end,
+        })
+
+        assert.are.same({ { 1, 5 } }, w.progress)
+        assert.are.same({ 1, 1, 2 }, { result.deleted, result.moved, result.downloaded })
+    end)
+
+    it("reports progress only once a second has passed since the last one was shown", function()
+        local w = newWorld()
+        many(w, 6)
+
+        local result = w.sync({ clock = clockOf({ 0, 0.5, 0.99, 1, 2, 2.5, 3, 3 }) })
+
+        assert.are.same({ { 1, 6 }, { 4, 6 }, { 6, 6 } }, w.progress)
+        assert.are.equal(6, result.downloaded)
+    end)
+
     it("does not report progress when there is nothing to do", function()
         local w = newWorld()
         w.put(NOTES .. "/A.md", "a")
@@ -1680,6 +1720,18 @@ describe("sync progress and saving", function()
         assert.are.same(summary({ anonymous = true, downloaded = 2, stop = { kind = "cancelled" } }), w.sync())
         assert.are.same({ ["N01.md"] = entries[1].sha, ["N02.md"] = entries[2].sha }, w.manifest().files)
         assert.are.equal(3, #w.github.calls)
+    end)
+
+    it("stops when cancelled at a shown progress after quiet files", function()
+        local w = newWorld()
+        local entries = many(w, 4)
+        w.cancelAt = 3
+
+        local result = w.sync({ clock = clockOf({ 0, 0.5, 1, 1.5 }) })
+
+        assert.are.same({ { 1, 4 }, { 3, 4 } }, w.progress)
+        assert.are.same(summary({ anonymous = true, downloaded = 2, stop = { kind = "cancelled" } }), result)
+        assert.are.same({ ["N01.md"] = entries[1].sha, ["N02.md"] = entries[2].sha }, w.manifest().files)
     end)
 
     it("saves the manifest right after the deletions, before any download", function()
