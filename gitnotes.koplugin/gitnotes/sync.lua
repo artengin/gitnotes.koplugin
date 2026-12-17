@@ -11,7 +11,11 @@ Sync.__index = Sync
 
 local CHUNK = 65536
 local SAVE_EVERY = 20
+local ARCHIVE_FROM = 20
+local ARCHIVE_NAME = ".gitnotes-archive.tmp"
+local MEGABYTE = 1048576
 local LFS_SIZE = 1024
+local PROGRESS_EVERY = 1
 local LFS_PREFIX = "version https://git-lfs.github.com/spec/v1"
 local FILE_ERRORS = { http = true }
 local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
@@ -174,40 +178,63 @@ local function relocate(sync, job, move, later)
     end
 end
 
-local function fetched(sync, job, entry, existing)
+local function temporaryOf(job, entry)
+    return job.notes .. "/.gitnotes-" .. entry.sha .. ".tmp"
+end
+
+local function whole(sync, entry, temporary)
+    return sync.fs.size(temporary) == entry.size and blobSha(sync, temporary) == entry.sha
+end
+
+local function settled(sync, job, entry, existing, temporary)
     local fs, summary = sync.fs, job.summary
     local full = job.notes .. "/" .. entry.path
-    local temporary = job.notes .. "/.gitnotes-" .. entry.sha .. ".tmp"
+    local placed = false
+    if entry.size < LFS_SIZE and startsWith(readAll(fs, temporary) or "", LFS_PREFIX) then
+        if not existing or removed(sync, job, entry.path, true) then
+            record(job.current, entry.path, entry.sha, true)
+        else
+            table.insert(summary.undeleted, entry.path)
+        end
+    else
+        placed = fs.makePath(dirname(full)) and fs.rename(temporary, full)
+        if placed then
+            record(job.current, entry.path, entry.sha)
+            summary.downloaded = summary.downloaded + 1
+        else
+            table.insert(summary.failed, entry.path)
+        end
+    end
+    return placed
+end
+
+local function fetched(sync, job, entry, existing)
+    local temporary = temporaryOf(job, entry)
     local ok, err = sync.github:blob(sync.repository, entry.sha, job.token, temporary)
     local placed, stop = false, nil
-    if ok then
-        local size = fs.size(temporary)
-        if size ~= entry.size or blobSha(sync, temporary) ~= entry.sha then
-            table.insert(summary.failed, entry.path)
-        elseif size < LFS_SIZE and startsWith(readAll(fs, temporary) or "", LFS_PREFIX) then
-            if not existing or removed(sync, job, entry.path, true) then
-                record(job.current, entry.path, entry.sha, true)
-            else
-                table.insert(summary.undeleted, entry.path)
-            end
-        else
-            placed = fs.makePath(dirname(full)) and fs.rename(temporary, full)
-            if placed then
-                record(job.current, entry.path, entry.sha)
-                summary.downloaded = summary.downloaded + 1
-            else
-                table.insert(summary.failed, entry.path)
-            end
-        end
-    elseif FILE_ERRORS[err.kind] then
-        table.insert(summary.failed, entry.path)
+    if ok and whole(sync, entry, temporary) then
+        placed = settled(sync, job, entry, existing, temporary)
+    elseif ok or FILE_ERRORS[err.kind] then
+        table.insert(job.summary.failed, entry.path)
     else
         stop = err
     end
     if not placed then
-        fs.remove(temporary)
+        sync.fs.remove(temporary)
     end
     return stop
+end
+
+local function extracted(reader, key)
+    return function(sync, job, entry, existing)
+        local temporary = temporaryOf(job, entry)
+        local missed = not (reader:extractToPath(key, temporary) and whole(sync, entry, temporary))
+        local placed = not missed and settled(sync, job, entry, existing, temporary)
+        if not placed then
+            sync.fs.remove(temporary)
+        end
+        return nil, missed
+    end
 end
 
 local function knownSha(sync, job, path)
@@ -215,11 +242,10 @@ local function knownSha(sync, job, path)
     return job.current.files[path] or (other and job.current.files[other])
 end
 
-local function download(sync, job, entry)
+local function download(sync, job, entry, fetch)
     local fs, current = sync.fs, job.current
     local full = job.notes .. "/" .. entry.path
-    job.done = job.done + 1
-    local stop
+    local stop, missed
     local existing = fs.mode(full) == "file" and blobSha(sync, full)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
@@ -227,9 +253,9 @@ local function download(sync, job, entry)
     elseif existing and known and existing ~= known then
         table.insert(job.summary.modified, entry.path)
     else
-        stop = fetched(sync, job, entry, existing)
+        stop, missed = fetch(sync, job, entry, existing)
     end
-    return stop
+    return stop, missed
 end
 
 local function paired(job, plan)
@@ -269,18 +295,74 @@ local function paired(job, plan)
 end
 
 local function step(sync, job, action)
-    local stop
-    if sync.progress(job.done + 1, job.total) then
-        stop = action()
-    else
-        stop = { kind = "cancelled" }
+    local due = not job.shownAt or sync.clock() - job.shownAt >= PROGRESS_EVERY
+    local going = not due or sync.progress(job.done + 1, job.total)
+    if due then
+        job.shownAt = sync.clock()
     end
+    local stop = { kind = "cancelled" }
+    if going then
+        stop = action()
+    end
+    return stop
+end
+
+local function fetchStep(sync, job, entry, fetch)
+    local missed
+    local stop = step(sync, job, function()
+        local err
+        err, missed = download(sync, job, entry, fetch)
+        if not missed then
+            job.done = job.done + 1
+            job.fetched = job.fetched + 1
+            if not err and job.fetched % SAVE_EVERY == 0 then
+                err = saved(sync, job)
+            end
+        end
+        return err
+    end)
+    return stop, missed
+end
+
+local function receiver(sync)
+    local shown
+    return function(count)
+        local megabytes = math.floor(count / MEGABYTE)
+        if megabytes ~= shown then
+            shown = megabytes
+            sync.downloading(megabytes)
+        end
+    end
+end
+
+local function unpacked(sync, job, wanted)
+    local archive = job.notes .. "/" .. ARCHIVE_NAME
+    local ok = sync.github:archive(sync.repository, sync.branch, job.token, archive, receiver(sync))
+    local reader = ok and sync.unpacker()
+    local stop
+    if reader and reader:open(archive) then
+        local item = reader:next()
+        while item do
+            local path = item.mode == "file" and item.path:match("^[^/]+/(.+)$")
+            local entry = path and wanted[path]
+            if entry then
+                local missed
+                stop, missed = fetchStep(sync, job, entry, extracted(reader, item.path))
+                if not missed then
+                    wanted[path] = nil
+                end
+            end
+            item = not stop and reader:next()
+        end
+        reader:close()
+    end
+    sync.fs.remove(archive)
     return stop
 end
 
 local function execute(sync, job, plan)
     local deletes, moves, downloads = paired(job, plan)
-    job.total, job.done = #plan.actions, 0
+    job.total, job.done, job.fetched = #plan.actions, 0, 0
     local stop
     for _, path in ipairs(deletes) do
         stop = stop or step(sync, job, function()
@@ -294,15 +376,17 @@ local function execute(sync, job, plan)
     end
     stop = stop or saved(sync, job)
     table.sort(downloads, byPath)
-    for index, entry in ipairs(downloads) do
-        stop = stop
-            or step(sync, job, function()
-                local err = download(sync, job, entry)
-                if not err and index % SAVE_EVERY == 0 then
-                    err = saved(sync, job)
-                end
-                return err
-            end)
+    local wanted = {}
+    for _, entry in ipairs(downloads) do
+        wanted[entry.path] = entry
+    end
+    if not stop and #downloads >= ARCHIVE_FROM then
+        stop = unpacked(sync, job, wanted)
+    end
+    for _, entry in ipairs(downloads) do
+        if wanted[entry.path] then
+            stop = stop or fetchStep(sync, job, entry, fetched)
+        end
     end
     local final = saved(sync, job)
     return stop or final

@@ -5,6 +5,8 @@ local NOTES = "/notes"
 local CACHE = "/data/cache/gitnotes"
 local MANIFEST = "/data/settings/gitnotes.manifest"
 local LFS_POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a\nsize 12345\n"
+local ARCHIVE = NOTES .. "/.gitnotes-archive.tmp"
+local TOP = "artengin-notes-0123abc/"
 
 local function hash(text)
     local parts = {}
@@ -34,6 +36,23 @@ local function sidecar(path)
     return (path:gsub("%.[^./]*$", "")) .. ".sdr"
 end
 
+local function many(w, count, folder)
+    local entries = {}
+    for index = 1, count do
+        table.insert(entries, w.entry(string.format("%sN%02d.md", folder or "", index), "note " .. index))
+    end
+    w.tree(entries)
+    return entries
+end
+
+local function clockOf(times)
+    local calls = 0
+    return function()
+        calls = calls + 1
+        return times[calls]
+    end
+end
+
 local function newWorld(setup)
     local w = {
         files = {},
@@ -42,9 +61,11 @@ local function newWorld(setup)
         events = {},
         opened = {},
         progress = {},
+        megabytes = {},
         confirms = {},
         caseless = setup and setup.caseless,
         steps = 0,
+        seconds = 0,
         online = true,
         accept = true,
         token = nil,
@@ -295,6 +316,41 @@ local function newWorld(setup)
         return (not err) or nil, err
     end
 
+    function w.github.archive(_, repository, branch, token, path, received)
+        table.insert(w.github.calls, { "archive", repository, branch, token, path })
+        step("archive " .. path)
+        local err = w.github.archiveError
+        written(path, "archive")
+        for _, count in ipairs(w.github.archiveBytes or {}) do
+            received(count)
+        end
+        return (not err) or nil, err
+    end
+
+    w.closed = 0
+    function w.unpacker()
+        local reader = { at = 0 }
+        function reader.open(_, path)
+            return w.read(path) ~= nil and not w.openError
+        end
+        function reader.next()
+            reader.at = reader.at + 1
+            local item = w.archive[reader.at]
+            return item and { path = item.path, mode = item.mode or "file" }
+        end
+        function reader.extractToPath(_, name, dest)
+            step("extract " .. name .. " " .. dest)
+            local item = w.archive[reader.at]
+            assert(item and item.path == name, name)
+            local ok = not item.broken and written(dest, item.content)
+            return ok or false
+        end
+        function reader.close()
+            w.closed = w.closed + 1
+        end
+        return reader
+    end
+
     function w.entry(path, content, size)
         local sha = gitSha(content)
         w.github.blobs[sha] = content
@@ -303,6 +359,11 @@ local function newWorld(setup)
 
     function w.tree(entries)
         w.github.result, w.github.err = { entries = entries, truncated = false }, nil
+        w.archive =
+            { { path = "pax_global_header", content = "52 comment=0123abc\n" }, { path = TOP, mode = "directory" } }
+        for _, entry in ipairs(entries) do
+            table.insert(w.archive, { path = TOP .. entry.path, content = w.github.blobs[entry.sha] })
+        end
     end
 
     function w.manifest()
@@ -322,7 +383,15 @@ local function newWorld(setup)
             fs = w.fs,
             sha1 = w.sha1,
             lower = string.lower,
+            clock = function()
+                w.seconds = w.seconds + 1
+                return w.seconds
+            end,
             github = w.github,
+            unpacker = w.unpacker,
+            downloading = function(megabytes)
+                table.insert(w.megabytes, megabytes)
+            end,
             metadata = w.metadata,
             progress = function(n, m)
                 table.insert(w.progress, { n, m })
@@ -1260,16 +1329,322 @@ describe("sync and the real path of the notes folder", function()
     end)
 end)
 
-describe("sync progress and saving", function()
-    local function many(w, count)
-        local entries = {}
-        for index = 1, count do
-            table.insert(entries, w.entry(string.format("N%02d.md", index), "note " .. index))
-        end
-        w.tree(entries)
-        return entries
+describe("sync from an archive", function()
+    local function notes(w, count)
+        return many(w, count, "Work/")
     end
 
+    local function extracts(w)
+        local keys = {}
+        for _, event in ipairs(w.events) do
+            local key = event:match("^extract (%S+)")
+            if key then
+                table.insert(keys, key)
+            end
+        end
+        return keys
+    end
+
+    local function calls(w, kind)
+        local found = {}
+        for _, call in ipairs(w.github.calls) do
+            if call[1] == kind then
+                table.insert(found, call)
+            end
+        end
+        return found
+    end
+
+    it("takes 20 downloads from one archive instead of 20 blobs", function()
+        local w = newWorld()
+        w.token, w.reason = "github_pat_1", nil
+        local entries = notes(w, 20)
+
+        local result = w.sync()
+
+        assert.are.same(summary({ anonymous = false, downloaded = 20 }), result)
+        assert.are.same({ { "archive", "artengin/notes", "main", "github_pat_1", ARCHIVE } }, calls(w, "archive"))
+        assert.are.same({}, calls(w, "blob"))
+        for index, entry in ipairs(entries) do
+            assert.are.equal("note " .. index, w.read(NOTES .. "/" .. entry.path))
+            assert.are.equal(entry.sha, w.manifest().files[entry.path])
+        end
+        local temporary = NOTES .. "/.gitnotes-" .. entries[1].sha .. ".tmp"
+        assertOrder(
+            w.events,
+            "archive " .. ARCHIVE,
+            "extract " .. TOP .. entries[1].path .. " " .. temporary,
+            "rename " .. temporary .. " " .. NOTES .. "/" .. entries[1].path,
+            "remove " .. ARCHIVE
+        )
+        assert.is_nil(w.read(ARCHIVE))
+        assert.are.equal(1, w.closed)
+    end)
+
+    it("extracts only regular files of the plan and cuts the first folder off their paths", function()
+        local w = newWorld()
+        local entries = notes(w, 20)
+        local first = entries[1].path
+        w.archive = {
+            { path = "pax_global_header", content = "52 comment=0123abc\n" },
+            { path = TOP, mode = "directory" },
+            { path = TOP .. "Work/", mode = "directory" },
+            { path = TOP .. first, mode = "link", content = "../../outside" },
+            { path = TOP .. first, mode = "other", content = "hard link" },
+            { path = first, content = "no top folder" },
+            { path = TOP .. "Code.lua", content = "skipped by the selection" },
+            { path = TOP .. "../../escape.md", content = "escape" },
+            { path = "/abs.md", content = "absolute" },
+            { path = "other-top/../../" .. first, content = "escape" },
+        }
+        for index, entry in ipairs(entries) do
+            table.insert(w.archive, { path = TOP .. entry.path, content = "note " .. index })
+        end
+
+        w.sync()
+
+        local extracted = extracts(w)
+        assert.are.equal(20, #extracted)
+        for index, entry in ipairs(entries) do
+            assert.are.equal(TOP .. entry.path, extracted[index])
+            assert.are.equal("note " .. index, w.read(NOTES .. "/" .. entry.path))
+        end
+        assert.are.same({}, calls(w, "blob"))
+        assert.is_nil(w.read(NOTES .. "/Code.lua"))
+        assert.is_nil(w.read("/escape.md"))
+    end)
+
+    it("keeps the checks of every download: a matching local file and a file changed on the reader", function()
+        local w = newWorld()
+        local entries = notes(w, 21)
+        local same, edited = entries[1], entries[2]
+        w.put(NOTES .. "/" .. same.path, "note 1")
+        w.put(NOTES .. "/" .. edited.path, "edited on the reader")
+        w.saveManifest({ [edited.path] = gitSha("the old note") })
+
+        local result = w.sync()
+
+        assert.are.same({ edited.path }, result.modified)
+        assert.are.equal(19, result.downloaded)
+        assert.are.equal("edited on the reader", w.read(NOTES .. "/" .. edited.path))
+        assert.are.equal(gitSha("the old note"), w.manifest().files[edited.path])
+        assert.are.equal(same.sha, w.manifest().files[same.path])
+        for _, key in ipairs(extracts(w)) do
+            assert.is_nil(key:match("^" .. TOP .. "Work/N0[12]%.md$"), key)
+        end
+        assert.are.same({}, calls(w, "blob"))
+    end)
+
+    it("downloads one by one, after the archive, each file that did not come from it whole", function()
+        local w = newWorld()
+        local entries = notes(w, 24)
+        local video = w.entry("Work/video.md", LFS_POINTER)
+        table.insert(entries, video)
+        w.tree(entries)
+        w.archive[#w.archive].content = "the real video"
+        table.remove(w.archive, 3)
+        w.archive[3].content = "note X"
+        w.archive[4].content = "note 40"
+        w.archive[5].broken = true
+
+        local result = w.sync()
+
+        assert.are.equal(24, result.downloaded)
+        assert.are.same({}, result.failed)
+        assert.are.same({ { path = "Work/video.md", reason = "lfs" } }, result.skipped)
+        local fetched = {}
+        for _, call in ipairs(calls(w, "blob")) do
+            table.insert(fetched, call[3])
+        end
+        assert.are.same({ entries[1].sha, entries[2].sha, entries[3].sha, entries[4].sha, video.sha }, fetched)
+        for index = 1, 24 do
+            assert.are.equal("note " .. index, w.read(NOTES .. "/" .. entries[index].path))
+        end
+        assert.is_true(w.manifest().lfs["Work/video.md"])
+        assertOrder(
+            w.events,
+            "remove " .. ARCHIVE,
+            "blob " .. entries[1].sha .. " " .. NOTES .. "/.gitnotes-" .. entries[1].sha .. ".tmp"
+        )
+        for name in w.fs.dir(NOTES) do
+            assert.is_nil(name:match("%.tmp$"), name)
+        end
+    end)
+
+    it("downloads one by one when the archive fails as a whole", function()
+        local cases = {
+            function(w)
+                w.github.archiveError = { kind = "rate_limit" }
+            end,
+            function(w)
+                w.github.archiveError = { kind = "file", detail = "No space left on device" }
+            end,
+            function(w)
+                w.openError = true
+            end,
+            function(w)
+                w.archive = {}
+            end,
+            function(w)
+                w.archive = { w.archive[1], w.archive[2], w.archive[3] }
+            end,
+        }
+        for index, case in ipairs(cases) do
+            local w = newWorld()
+            local entries = notes(w, 20)
+            case(w)
+
+            local result = w.sync()
+
+            assert.is_nil(result.stop, index)
+            assert.are.equal(20, result.downloaded, index)
+            assert.are.equal(20 - (index == 5 and 1 or 0), #calls(w, "blob"), index)
+            assert.are.equal(entries[20].sha, w.manifest().files[entries[20].path], index)
+            assert.is_nil(w.read(ARCHIVE), index)
+        end
+    end)
+
+    it("stops only by the rules of the downloads one by one", function()
+        local w = newWorld()
+        local entries = notes(w, 20)
+        w.github.archiveError = { kind = "network", detail = "closed" }
+        w.github.errors[entries[2].sha] = { kind = "auth" }
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "auth" }, result.stop)
+        assert.are.equal(1, result.downloaded)
+        assert.are.equal(2, #calls(w, "blob"))
+        assert.are.same({ [entries[1].path] = entries[1].sha }, w.manifest().files)
+    end)
+
+    it("stops the unpacking when cancelled, removes the archive and saves what is done", function()
+        local w = newWorld()
+        local entries = notes(w, 20)
+        w.cancelAt = 3
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "cancelled" }, result.stop)
+        assert.are.same({ { 1, 20 }, { 2, 20 }, { 3, 20 } }, w.progress)
+        assert.are.equal(2, result.downloaded)
+        assert.are.same({ [entries[1].path] = entries[1].sha, [entries[2].path] = entries[2].sha }, w.manifest().files)
+        assert.is_nil(w.read(ARCHIVE))
+        assert.are.equal(1, w.closed)
+        assert.are.same({}, calls(w, "blob"))
+        assert.are.same({ TOP .. entries[1].path, TOP .. entries[2].path }, extracts(w))
+    end)
+
+    it("removes an archive left by a break before anything else", function()
+        local w = newWorld()
+        w.put(ARCHIVE, "left")
+        local entry = w.entry("A.md", "a")
+        w.tree({ entry })
+
+        w.sync()
+
+        assert.is_nil(w.read(ARCHIVE))
+        assertOrder(
+            w.events,
+            "remove " .. ARCHIVE,
+            "blob " .. entry.sha .. " " .. NOTES .. "/.gitnotes-" .. entry.sha .. ".tmp"
+        )
+    end)
+
+    it("reports the archive size in whole megabytes, only when the number changes", function()
+        local w = newWorld()
+        notes(w, 20)
+        w.github.archiveBytes = { 100, 1048575, 1048576, 2097151, 3200000, 3300000 }
+
+        w.sync()
+
+        assert.are.same({ 0, 1, 3 }, w.megabytes)
+    end)
+
+    it("reports the progress of the unpacking against the planned count and counts a file once", function()
+        local w = newWorld()
+        notes(w, 20)
+        w.archive[4].broken = true
+
+        w.sync()
+
+        local expected = { { 1, 20 }, { 2, 20 } }
+        for n = 2, 20 do
+            table.insert(expected, { n, 20 })
+        end
+        assert.are.same(expected, w.progress)
+    end)
+
+    it("does not fetch the archive once the manifest cannot be saved after the deletions", function()
+        local w = newWorld()
+        notes(w, 20)
+        w.fs.writeFile = function()
+            return nil, "No space left on device"
+        end
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, w.sync().stop)
+        assert.are.same({}, calls(w, "archive"))
+    end)
+
+    it("stops the unpacking when the manifest cannot be saved on the 20th file", function()
+        local w = newWorld()
+        local entries = notes(w, 21)
+        local saves = 0
+        local writeFile = w.fs.writeFile
+        w.fs.writeFile = function(path, content)
+            local ok, err = writeFile(path, content)
+            if path == MANIFEST .. ".tmp" then
+                saves = saves + 1
+                if saves > 1 then
+                    ok, err = nil, "No space left on device"
+                end
+            end
+            return ok, err
+        end
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, result.stop)
+        assert.are.equal(20, result.downloaded)
+        assert.are.equal(20, #extracts(w))
+        assert.is_nil(w.read(ARCHIVE))
+        assert.are.same({}, calls(w, "blob"))
+        assert.is_nil(w.read(NOTES .. "/" .. entries[21].path))
+    end)
+
+    it("downloads 19 files one by one", function()
+        local w = newWorld()
+        notes(w, 19)
+
+        assert.are.equal(19, w.sync().downloaded)
+        assert.are.same({}, calls(w, "archive"))
+        assert.are.equal(19, #calls(w, "blob"))
+    end)
+
+    it("counts only the downloads left after the moves", function()
+        local w = newWorld()
+        local files, entries = {}, {}
+        for index = 1, 20 do
+            local name, content = string.format("Old/N%02d.md", index), "moved " .. index
+            w.put(NOTES .. "/" .. name, content)
+            files[name] = gitSha(content)
+            table.insert(entries, w.entry(string.format("New/N%02d.md", index), content))
+        end
+        for index = 1, 19 do
+            table.insert(entries, w.entry(string.format("Fresh/N%02d.md", index), "fresh " .. index))
+        end
+        w.saveManifest(files)
+        w.tree(entries)
+
+        local result = w.sync()
+
+        assert.are.equal(20, result.moved)
+        assert.are.equal(19, result.downloaded)
+        assert.are.same({}, calls(w, "archive"))
+    end)
+end)
+
+describe("sync progress and saving", function()
     it("reports progress before every file against the planned count", function()
         local w = newWorld()
         w.put(NOTES .. "/Gone.md", "gone")
@@ -1280,6 +1655,33 @@ describe("sync progress and saving", function()
         w.sync()
 
         assert.are.same({ { 1, 4 }, { 2, 4 }, { 4, 4 } }, w.progress)
+    end)
+
+    it("reports progress once when the clock stands and still does every action", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Gone.md", "gone")
+        w.put(NOTES .. "/Old.md", "moved")
+        w.saveManifest({ ["Gone.md"] = gitSha("gone"), ["Old.md"] = gitSha("moved") })
+        w.tree({ w.entry("A.md", "a"), w.entry("B.md", "b"), w.entry("New.md", "moved") })
+
+        local result = w.sync({
+            clock = function()
+                return 7
+            end,
+        })
+
+        assert.are.same({ { 1, 5 } }, w.progress)
+        assert.are.same({ 1, 1, 2 }, { result.deleted, result.moved, result.downloaded })
+    end)
+
+    it("reports progress only once a second has passed since the last one was shown", function()
+        local w = newWorld()
+        many(w, 6)
+
+        local result = w.sync({ clock = clockOf({ 0, 0.5, 0.99, 1, 2, 2.5, 3, 3 }) })
+
+        assert.are.same({ { 1, 6 }, { 4, 6 }, { 6, 6 } }, w.progress)
+        assert.are.equal(6, result.downloaded)
     end)
 
     it("does not report progress when there is nothing to do", function()
@@ -1301,6 +1703,18 @@ describe("sync progress and saving", function()
         assert.are.same(summary({ anonymous = true, downloaded = 2, stop = { kind = "cancelled" } }), w.sync())
         assert.are.same({ ["N01.md"] = entries[1].sha, ["N02.md"] = entries[2].sha }, w.manifest().files)
         assert.are.equal(3, #w.github.calls)
+    end)
+
+    it("stops when cancelled at a shown progress after quiet files", function()
+        local w = newWorld()
+        local entries = many(w, 4)
+        w.cancelAt = 3
+
+        local result = w.sync({ clock = clockOf({ 0, 0.5, 1, 1.5 }) })
+
+        assert.are.same({ { 1, 4 }, { 3, 4 } }, w.progress)
+        assert.are.same(summary({ anonymous = true, downloaded = 2, stop = { kind = "cancelled" } }), result)
+        assert.are.same({ ["N01.md"] = entries[1].sha, ["N02.md"] = entries[2].sha }, w.manifest().files)
     end)
 
     it("saves the manifest right after the deletions, before any download", function()

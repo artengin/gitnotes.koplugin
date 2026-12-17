@@ -1,3 +1,5 @@
+local Text = require("gitnotes/text")
+
 local GitHub = {}
 GitHub.__index = GitHub
 
@@ -7,6 +9,7 @@ local API_VERSION = "2022-11-28"
 local USER_AGENT = "gitnotes"
 local TREE_TYPE = "application/vnd.github+json"
 local BLOB_TYPE = "application/vnd.github.raw+json"
+local CODELOAD = "https://codeload.github.com/"
 
 local BLOCK_TIMEOUT = 15
 local TOTAL_TIMEOUT = -1
@@ -65,10 +68,12 @@ local function collector(chunks)
     end
 end
 
-local function statusError(code, headers, repository, branch)
+local function statusError(code, headers, expected, repository, branch)
     local header = headers or {}
     local err
-    if code == 401 then
+    if code == expected then
+        err = nil
+    elseif code == 401 then
         err = { kind = "auth" }
     elseif code == 429 or (code == 403 and (header["x-ratelimit-remaining"] == "0" or header["retry-after"])) then
         err = { kind = "rate_limit" }
@@ -78,7 +83,7 @@ local function statusError(code, headers, repository, branch)
         err = { kind = "empty" }
     elseif code >= 300 and code < 400 then
         err = { kind = "moved" }
-    elseif code ~= 200 then
+    else
         err = { kind = "http", status = code }
     end
     return err
@@ -100,7 +105,7 @@ local function requested(github, request)
     return github.request(request)
 end
 
-local function send(github, request, repository, branch)
+local function send(github, request, expected, repository, branch)
     local called, result, code, headers = pcall(requested, github, request)
     github.resetTimeout()
     local err
@@ -109,9 +114,9 @@ local function send(github, request, repository, branch)
     elseif not result then
         err = networkError(github, code)
     else
-        err = statusError(code, headers, repository, branch)
+        err = statusError(code, headers, expected, repository, branch)
     end
-    return err
+    return err, headers
 end
 
 local function treeOf(data)
@@ -124,17 +129,24 @@ local function treeOf(data)
     return result, err
 end
 
-local function fetchTree(github, repository, branch, token)
+local function source(repository, branch)
     local name = GitHub.repositoryName(repository)
-    local result, err
+    local err
     if not name then
         err = { kind = "repository" }
     elseif not branch or branch == "" then
         err = { kind = "branch" }
-    else
+    end
+    return name, err
+end
+
+local function fetchTree(github, repository, branch, token)
+    local name, err = source(repository, branch)
+    local result
+    if not err then
         local chunks = {}
         local url = API .. name .. "/git/trees/" .. escaped(branch) .. "?recursive=1"
-        err = send(github, params(url, TREE_TYPE, token, collector(chunks)), name, branch)
+        err = send(github, params(url, TREE_TYPE, token, collector(chunks)), 200, name, branch)
         if not err then
             result, err = treeOf(github.decode(table.concat(chunks)))
         end
@@ -142,36 +154,62 @@ local function fetchTree(github, repository, branch, token)
     return result, err
 end
 
+local function fetchFile(github, path, url, accept, token, received, repository, branch)
+    local file, openError = github.open(path, "wb")
+    local err
+    if not file then
+        err = { kind = "file", detail = openError }
+    else
+        local writeError
+        local total = 0
+        local function sink(chunk)
+            local written = 1
+            if chunk then
+                written, writeError = file:write(chunk)
+                total = total + #chunk
+                received(total)
+            end
+            return written, writeError
+        end
+        err = send(github, params(url, accept, token, sink), 200, repository, branch)
+        local closed, closeError = file:close()
+        if writeError or not closed then
+            err = { kind = "file", detail = writeError or closeError }
+        end
+    end
+    return err
+end
+
+local function ignore()
+    return true
+end
+
 local function fetchBlob(github, repository, sha, token, path)
     local name = GitHub.repositoryName(repository)
-    local result, err
+    local err
     if not name then
         err = { kind = "repository" }
     else
-        local url = API .. name .. "/git/blobs/" .. sha
-        local file, openError = github.open(path, "wb")
-        if not file then
-            err = { kind = "file", detail = openError }
-        else
-            local writeError
-            local function sink(chunk)
-                local written = 1
-                if chunk then
-                    written, writeError = file:write(chunk)
-                end
-                return written, writeError
-            end
-            err = send(github, params(url, BLOB_TYPE, token, sink), name)
-            local closed, closeError = file:close()
-            if writeError or not closed then
-                err = { kind = "file", detail = writeError or closeError }
-            end
-            if not err then
-                result = true
-            end
+        err = fetchFile(github, path, API .. name .. "/git/blobs/" .. sha, BLOB_TYPE, token, ignore, name)
+    end
+    return not err or nil, err
+end
+
+local function fetchArchive(github, repository, branch, token, path, received)
+    local name, err = source(repository, branch)
+    if not err then
+        local url = API .. name .. "/tarball/" .. escaped(branch)
+        local headers
+        err, headers = send(github, params(url, TREE_TYPE, token, ignore), 302, name, branch)
+        local location = headers and headers.location
+        if not err and not (type(location) == "string" and Text.startsWith(location, CODELOAD)) then
+            err = { kind = "moved" }
+        end
+        if not err then
+            err = fetchFile(github, path, location, nil, nil, received, name, branch)
         end
     end
-    return result, err
+    return not err or nil, err
 end
 
 local function protected(fetch, ...)
@@ -192,6 +230,10 @@ end
 
 function GitHub:blob(repository, sha, token, path)
     return protected(fetchBlob, self, repository, sha, token, path)
+end
+
+function GitHub:archive(repository, branch, token, path, received)
+    return protected(fetchArchive, self, repository, branch, token, path, received)
 end
 
 return GitHub

@@ -223,7 +223,9 @@ local function synchronize()
         fs = System.fs,
         sha1 = System.sha1,
         lower = System.lower,
+        clock = System.clock,
         github = GitHub.new(System.github),
+        unpacker = System.unpacker,
         metadata = System.metadata,
         online = System.online,
         token = function()
@@ -237,6 +239,9 @@ local function synchronize()
         manifestPath = config:manifestPath(),
         progress = function(n, m)
             return Trapper:info(T(_("Synchronizing: %1 of %2"), n, m))
+        end,
+        downloading = function(megabytes)
+            Trapper:info(T(_("Downloading the archive: %1 MB"), megabytes), true, true)
         end,
         confirm = function(old, new)
             local text = table.concat({

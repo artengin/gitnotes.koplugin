@@ -52,8 +52,15 @@ return {
     online = function()
         return require("ui/network/manager"):isConnected()
     end,
+    unpacker = function()
+        return require("ffi/archiver").Reader:new()
+    end,
     sha1 = sha2.sha1,
     lower = Utf8Proc.lowercase_dumb,
+    clock = function()
+        local time = require("ui/time")
+        return time.to_s(time.monotonic())
+    end,
     pid = function()
         return tonumber(ffi.C.getpid())
     end,
