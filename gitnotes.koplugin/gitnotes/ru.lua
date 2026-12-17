@@ -9,4 +9,5 @@ return {
     ["Token: file not found"] = "Токен: файл не найден",
     ["Token: file is empty"] = "Токен: файл пуст",
     ["Token: invalid characters"] = "Токен: недопустимые символы",
+    ["Downloading the archive: %1 MB"] = "Скачивание архива: %1 МБ",
 }

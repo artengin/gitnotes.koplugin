@@ -576,6 +576,162 @@ describe("github.blob", function()
     end)
 end)
 
+describe("github.archive", function()
+    local PATH = "/notes/.gitnotes-archive.tmp"
+    local CODELOAD = "https://codeload.github.com/owner/notes/legacy.tar.gz/refs/heads/main?token=PASSMARK"
+
+    local function redirect(location)
+        return { result = 1, code = 302, headers = { location = location }, body = "" }
+    end
+
+    it("follows the redirect to codeload without the token and writes the archive into the file", function()
+        local github, state = harness({
+            redirect(CODELOAD),
+            { result = 1, code = 200, headers = {}, chunks = { "gz", "ip" } },
+        })
+
+        assert.is_true(github:archive("owner/notes.git", "fix/#1", TOKEN, PATH, function() end))
+
+        assert.are.equal(2, #state.params)
+        local api, codeload = state.params[1], state.params[2]
+        assert.are.equal("https://api.github.com/repos/owner/notes/tarball/fix/%231", api.url)
+        assert.are.equal("Bearer " .. TOKEN, api.headers.authorization)
+        assert.are.equal(CODELOAD, codeload.url)
+        assert.is_nil(codeload.headers.authorization)
+        for _, params in ipairs(state.params) do
+            assert.are.equal("peer", params.verify)
+            assert.are.equal("data/ca-bundle.crt", params.cafile)
+            assert.are.equal(false, params.redirect)
+            assert.are.equal("gitnotes", params.headers["user-agent"])
+        end
+        assert.are.equal(1, #state.files)
+        local file = state.files[1]
+        assert.are.equal(PATH, file.path)
+        assert.are.equal("wb", file.mode)
+        assert.are.same({ "gz", "ip" }, file.written)
+        assert.are.equal(1, file.closed)
+        assert.are.same({ "set 15 -1", "request", "reset", "set 15 -1", "request", "reset" }, state.events)
+    end)
+
+    it("hands the received byte count to the caller after every chunk", function()
+        local counts = {}
+        local github = harness({
+            redirect(CODELOAD),
+            { result = 1, code = 200, headers = {}, chunks = { "abc", "", "defg" } },
+        })
+
+        github:archive("owner/notes", "main", nil, PATH, function(count)
+            table.insert(counts, count)
+        end)
+
+        assert.are.same({ 3, 3, 7 }, counts)
+    end)
+
+    it("takes only a 302 to codeload as the archive and never opens the file otherwise", function()
+        local cases = {
+            { response = redirect("https://example.com/owner/notes.tar.gz"), err = { kind = "moved" } },
+            { response = redirect("http://codeload.github.com/owner/notes"), err = { kind = "moved" } },
+            { response = redirect("https://codeload.github.com.example.com/x"), err = { kind = "moved" } },
+            { response = { result = 1, code = 302, headers = {}, body = "" }, err = { kind = "moved" } },
+            { response = { result = 1, code = 302, body = "" }, err = { kind = "moved" } },
+            { response = { result = 1, code = 301, headers = { location = CODELOAD } }, err = { kind = "moved" } },
+            {
+                response = { result = 1, code = 200, headers = { location = CODELOAD } },
+                err = { kind = "http", status = 200 },
+            },
+            {
+                response = { result = 1, code = 404, headers = {}, body = "" },
+                err = { kind = "not_found", repository = "owner/notes", branch = "main" },
+            },
+            { response = { result = 1, code = 401, headers = {}, body = "" }, err = { kind = "auth" } },
+            { response = { result = nil, code = "closed" }, err = { kind = "network", detail = "closed" } },
+        }
+        for index, case in ipairs(cases) do
+            local github, state = harness({ case.response })
+
+            local result, err = github:archive("owner/notes", "main", TOKEN, PATH, function() end)
+
+            assert.is_nil(result, index)
+            assert.are.same(case.err, err, index)
+            assert.are.equal(1, #state.params, index)
+            assert.are.same({}, state.files, index)
+        end
+    end)
+
+    it("maps the codeload answer like a blob answer and closes the file once", function()
+        local cases = {
+            {
+                response = { result = 1, code = 404, headers = {}, body = "404: Not Found" },
+                err = { kind = "not_found", repository = "owner/notes", branch = "main" },
+            },
+            { response = { result = 1, code = 503, headers = {}, body = "" }, err = { kind = "http", status = 503 } },
+            { response = { result = 1, code = 302, headers = { location = CODELOAD } }, err = { kind = "moved" } },
+            { response = { result = nil, code = "wantread" }, err = { kind = "timeout" } },
+            {
+                response = { result = 1, code = 200, headers = {}, body = "", throw = "boom" },
+                err = { kind = "response" },
+            },
+        }
+        for index, case in ipairs(cases) do
+            local github, state = harness({ redirect(CODELOAD), case.response })
+
+            local result, err = github:archive("owner/notes", "main", TOKEN, PATH, function() end)
+
+            assert.is_nil(result, index)
+            assert.are.same(case.err, err, index)
+            assert.are.equal(1, state.files[1].closed, index)
+        end
+    end)
+
+    it("stops on a failed write, a failed close or a file it cannot open", function()
+        local cases = {
+            { file = { writeError = "No space left on device" }, detail = "No space left on device" },
+            { file = { closeError = "Input/output error" }, detail = "Input/output error" },
+            { file = { openError = PATH .. ": Permission denied" }, detail = PATH .. ": Permission denied" },
+        }
+        for _, case in ipairs(cases) do
+            local github = harness({
+                redirect(CODELOAD),
+                { result = 1, code = 200, headers = {}, chunks = { "a", "b" } },
+                file = case.file,
+            })
+
+            local result, err = github:archive("owner/notes", "main", TOKEN, PATH, function() end)
+
+            assert.is_nil(result)
+            assert.are.same({ kind = "file", detail = case.detail }, err)
+        end
+    end)
+
+    it("rejects a malformed repository or an empty branch without a request", function()
+        local cases = {
+            { repository = "owner/..", branch = "main", err = { kind = "repository" } },
+            { repository = "owner/notes", branch = "", err = { kind = "branch" } },
+            { repository = "owner/notes", err = { kind = "branch" } },
+        }
+        for _, case in ipairs(cases) do
+            local github, state = harness({})
+
+            local result, err = github:archive(case.repository, case.branch, TOKEN, PATH, function() end)
+
+            assert.is_nil(result)
+            assert.are.same(case.err, err)
+            assert.are.same({}, state.events)
+        end
+    end)
+
+    it("turns an exception in the progress callback into a bad response", function()
+        local github = harness({ redirect(CODELOAD), { result = 1, code = 200, headers = {}, body = "x" } })
+
+        local result, err = github:archive("owner/notes", "main", TOKEN, PATH, function()
+            error("screen failed")
+        end)
+
+        assert.is_nil(result)
+        assert.are.same({ kind = "response" }, err)
+    end)
+end)
+
 describe("github errors", function()
     local function mentions(value, mark)
         local found = false
@@ -626,6 +782,35 @@ describe("github errors", function()
         for _, err in ipairs(errors) do
             assert.is_string(err.kind)
             assert.is_false(mentions(err, "TOKENMARK"))
+        end
+    end)
+
+    it("never carry the token or the codeload address of the archive", function()
+        local location = "https://codeload.github.com/owner/notes/legacy.tar.gz/main?token=PASSMARK"
+        local redirect = { result = 1, code = 302, headers = { location = location }, body = "" }
+        local answers = {
+            { result = 1, code = 404, headers = {}, body = "" },
+            { result = 1, code = 500, headers = {}, body = "" },
+            { result = nil, code = "connection refused" },
+            { result = 1, code = 200, headers = {}, body = "", throw = "boom" },
+        }
+        local cases = {
+            { { result = 1, code = 302, headers = { location = "https://example.com/?token=PASSMARK" }, body = "" } },
+            { { result = 1, code = 301, headers = { location = location }, body = "" } },
+            { redirect, { result = 1, code = 200, body = "a" }, file = { writeError = "full" } },
+            { redirect, file = { openError = "denied" } },
+            { redirect, redirect },
+        }
+        for _, answer in ipairs(answers) do
+            table.insert(cases, { answer })
+            table.insert(cases, { redirect, answer })
+        end
+        for index, responses in ipairs(cases) do
+            local _, err = harness(responses):archive("owner/notes", "main", TOKEN, "/tmp/a.tmp", function() end)
+
+            assert.is_string(err.kind, index)
+            assert.is_false(mentions(err, "TOKENMARK"), index)
+            assert.is_false(mentions(err, "PASSMARK"), index)
         end
     end)
 end)
