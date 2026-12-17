@@ -335,12 +335,8 @@ local function receiver(sync)
     end
 end
 
-local function unpacked(sync, job, downloads)
+local function unpacked(sync, job, wanted)
     local archive = job.notes .. "/" .. ARCHIVE_NAME
-    local wanted = {}
-    for _, entry in ipairs(downloads) do
-        wanted[entry.path] = entry
-    end
     local ok = sync.github:archive(sync.repository, sync.branch, job.token, archive, receiver(sync))
     local reader = ok and sync.unpacker()
     local stop
@@ -361,13 +357,7 @@ local function unpacked(sync, job, downloads)
         reader:close()
     end
     sync.fs.remove(archive)
-    local rest = {}
-    for _, entry in ipairs(downloads) do
-        if wanted[entry.path] then
-            table.insert(rest, entry)
-        end
-    end
-    return stop, rest
+    return stop
 end
 
 local function execute(sync, job, plan)
@@ -386,11 +376,17 @@ local function execute(sync, job, plan)
     end
     stop = stop or saved(sync, job)
     table.sort(downloads, byPath)
+    local wanted = {}
+    for _, entry in ipairs(downloads) do
+        wanted[entry.path] = entry
+    end
     if not stop and #downloads >= ARCHIVE_FROM then
-        stop, downloads = unpacked(sync, job, downloads)
+        stop = unpacked(sync, job, wanted)
     end
     for _, entry in ipairs(downloads) do
-        stop = stop or fetchStep(sync, job, entry, fetched)
+        if wanted[entry.path] then
+            stop = stop or fetchStep(sync, job, entry, fetched)
+        end
     end
     local final = saved(sync, job)
     return stop or final

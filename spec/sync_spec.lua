@@ -36,6 +36,15 @@ local function sidecar(path)
     return (path:gsub("%.[^./]*$", "")) .. ".sdr"
 end
 
+local function many(w, count, folder)
+    local entries = {}
+    for index = 1, count do
+        table.insert(entries, w.entry(string.format("%sN%02d.md", folder or "", index), "note " .. index))
+    end
+    w.tree(entries)
+    return entries
+end
+
 local function clockOf(times)
     local calls = 0
     return function()
@@ -322,15 +331,12 @@ local function newWorld(setup)
     function w.unpacker()
         local reader = { at = 0 }
         function reader.open(_, path)
-            local ok = w.read(path) ~= nil and not w.openError
-            reader.err = (not ok) and "Unrecognized archive format" or nil
-            return ok or nil
+            return w.read(path) ~= nil and not w.openError
         end
         function reader.next()
             reader.at = reader.at + 1
             local item = w.archive[reader.at]
-            return item
-                and { path = item.path, mode = item.mode or "file", size = #(item.content or ""), index = reader.at }
+            return item and { path = item.path, mode = item.mode or "file" }
         end
         function reader.extractToPath(_, name, dest)
             step("extract " .. name .. " " .. dest)
@@ -1325,12 +1331,7 @@ end)
 
 describe("sync from an archive", function()
     local function notes(w, count)
-        local entries = {}
-        for index = 1, count do
-            table.insert(entries, w.entry(string.format("Work/N%02d.md", index), "note " .. index))
-        end
-        w.tree(entries)
-        return entries
+        return many(w, count, "Work/")
     end
 
     local function extracts(w)
@@ -1356,12 +1357,13 @@ describe("sync from an archive", function()
 
     it("takes 20 downloads from one archive instead of 20 blobs", function()
         local w = newWorld()
+        w.token, w.reason = "github_pat_1", nil
         local entries = notes(w, 20)
 
         local result = w.sync()
 
-        assert.are.same(summary({ anonymous = true, downloaded = 20 }), result)
-        assert.are.same({ { "archive", "artengin/notes", "main", nil, ARCHIVE } }, calls(w, "archive"))
+        assert.are.same(summary({ anonymous = false, downloaded = 20 }), result)
+        assert.are.same({ { "archive", "artengin/notes", "main", "github_pat_1", ARCHIVE } }, calls(w, "archive"))
         assert.are.same({}, calls(w, "blob"))
         for index, entry in ipairs(entries) do
             assert.are.equal("note " .. index, w.read(NOTES .. "/" .. entry.path))
@@ -1573,16 +1575,6 @@ describe("sync from an archive", function()
         assert.are.same(expected, w.progress)
     end)
 
-    it("hands the token to the archive request", function()
-        local w = newWorld()
-        w.token, w.reason = "github_pat_1", nil
-        notes(w, 20)
-
-        w.sync()
-
-        assert.are.same({ { "archive", "artengin/notes", "main", "github_pat_1", ARCHIVE } }, calls(w, "archive"))
-    end)
-
     it("does not fetch the archive once the manifest cannot be saved after the deletions", function()
         local w = newWorld()
         notes(w, 20)
@@ -1653,15 +1645,6 @@ describe("sync from an archive", function()
 end)
 
 describe("sync progress and saving", function()
-    local function many(w, count)
-        local entries = {}
-        for index = 1, count do
-            table.insert(entries, w.entry(string.format("N%02d.md", index), "note " .. index))
-        end
-        w.tree(entries)
-        return entries
-    end
-
     it("reports progress before every file against the planned count", function()
         local w = newWorld()
         w.put(NOTES .. "/Gone.md", "gone")
