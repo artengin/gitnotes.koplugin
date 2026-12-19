@@ -28,4 +28,4 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             prerelease=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" gitnotes.koplugin.zip --verify-tag --generate-notes "${prerelease[@]}"
+          gh release create "$GITHUB_REF_NAME" gitnotes.koplugin.zip --verify-tag --notes-from-tag "${prerelease[@]}"
