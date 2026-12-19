@@ -101,13 +101,12 @@ KOReader и сам открывает файлы `.md`, но показывае�
 
 ### Токен для приватного репозитория
 
-1. На GitHub откройте **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Создайте токен с доступом только к этому репозиторию, с правом **Contents: Read-only** и со сроком действия. Подробности есть в [инструкции GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token).
-2. Сохраните токен в текстовый файл с именем `gitnotes.token`.
-3. Скопируйте файл в папку `settings` внутри папки KOReader на устройстве.
+На GitHub откройте **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Создайте токен с доступом только к конкретному репозиторию, с правом **Contents: Read-only** и со сроком действия. Подробности есть в [инструкции GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token).
 
-Пункт **Состояние** в меню плагина показывает точный путь к файлу и то, найден ли токен.
+Передать токен плагину можно двумя способами:
 
-Токен пригодится и публичному репозиторию. Без него GitHub разрешает 60 запросов в час и показывает изменения через минуту или две после отправки.
+- **На экране.** В меню плагина откройте пункт **Токен**, введите или вставьте токен и нажмите **Сохранить**.
+- **Файлом.** Сохраните токен в текстовый файл с именем `gitnotes.token` и скопируйте его в папку `settings` внутри папки KOReader на устройстве.
 
 ## Использование
 
