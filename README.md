@@ -128,7 +128,6 @@ Other files are skipped. So are hidden files and folders, whose names start with
 - Notes are read-only on the device. Editing is planned for the next version.
 - One repository and one branch at a time. Support for several repositories is planned.
 - Math formulas and Mermaid diagrams are shown as their source text.
-- Without a token, GitHub shows your changes a minute or two after a push.
 
 ## Security
 
