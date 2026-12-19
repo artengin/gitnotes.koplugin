@@ -1,3 +1,4 @@
+local ConfirmBox = require("ui/widget/confirmbox")
 local CreDocument = require("document/credocument")
 local DataStorage = require("datastorage")
 local Device = require("device")
@@ -21,10 +22,18 @@ local System = require("gitnotes/system")
 local _ = require("gitnotes/i18n").translator(require("gettext").current_lang)
 
 local TOKEN_STATES = {
-    found = _("Token: found"),
-    missing = _("Token: file not found"),
+    found = _("Token: set"),
+    missing = _("Token: not set"),
     empty = _("Token: file is empty"),
     invalid = _("Token: invalid characters"),
+}
+local TOKEN_INVALID =
+    _("The token has characters a GitHub token never has, such as a space or a line break. Copy it again as one piece.")
+local TOKEN_QUESTION =
+    _("This does not look like a whole GitHub token. Check that it was copied in full. Save it anyway?")
+local TOKEN_REFUSALS = {
+    empty = _("Enter the token."),
+    invalid = TOKEN_INVALID,
 }
 local SKIP_REASONS = {
     { "extension", _("file type") },
@@ -51,6 +60,7 @@ local config = Config.new({
     settings = LuaSettings:open(settings_dir .. "/gitnotes.lua"),
     settings_dir = settings_dir,
     default_notes_dir = default_notes_dir,
+    fs = System.fs,
 })
 
 local reader = Reader.new({
@@ -105,7 +115,7 @@ local STOPS = {
         return T(_("Cannot save the list of synchronized files: %1"), tostring(stop.detail))
     end,
     branch = _("Set the branch first."),
-    auth = _("GitHub did not accept the token. Check the token file."),
+    auth = _("GitHub did not accept the token. It may have expired: set a new one."),
     rate_limit = _("GitHub request limit reached. Try again in an hour."),
     not_found = function(stop, summary)
         local text = T(
@@ -114,7 +124,7 @@ local STOPS = {
             stop.branch or config:branch()
         )
         if summary.anonymous then
-            text = text .. "\n" .. _("A private repository needs a token file.")
+            text = text .. "\n" .. _("A private repository needs a token.")
         end
         return text
     end,
@@ -327,6 +337,72 @@ local function editBranch(touchmenu)
     end, touchmenu)
 end
 
+local function editToken(touchmenu)
+    local dialog
+    local function save(text)
+        local ok, reason, detail = config:setToken(text)
+        if ok then
+            UIManager:close(dialog)
+            touchmenu:updateItems()
+        elseif reason == "file" then
+            showText(T(_("Cannot save the token: %1"), tostring(detail)))
+        else
+            showText(TOKEN_REFUSALS[reason])
+        end
+    end
+    local row = {
+        {
+            text = _("Cancel"),
+            id = "close",
+            callback = function()
+                UIManager:close(dialog)
+            end,
+        },
+    }
+    if select(2, config:token()) ~= "missing" then
+        table.insert(row, {
+            text = _("Remove"),
+            callback = function()
+                local ok, err = config:removeToken()
+                if ok then
+                    UIManager:close(dialog)
+                    touchmenu:updateItems()
+                else
+                    showText(T(_("Cannot remove the token: %1"), tostring(err)))
+                end
+            end,
+        })
+    end
+    table.insert(row, {
+        text = _("Save"),
+        is_enter_default = true,
+        callback = function()
+            local text = dialog:getInputText()
+            local token = Config.checkToken(text)
+            if token and not Config.wholeToken(token) then
+                UIManager:show(ConfirmBox:new({
+                    text = TOKEN_QUESTION,
+                    cancel_text = _("Cancel"),
+                    ok_text = _("Save"),
+                    ok_callback = function()
+                        save(token)
+                    end,
+                }))
+            else
+                save(text)
+            end
+        end,
+    })
+    dialog = InputDialog:new({
+        title = _("Token"),
+        input = "",
+        use_available_height = true,
+        buttons = { row },
+    })
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
 local function chooseNotesDir(touchmenu)
     UIManager:show(PathChooser:new({
         select_file = false,
@@ -344,14 +420,17 @@ local function chooseNotesDir(touchmenu)
     }))
 end
 
+local function tokenState()
+    return TOKEN_STATES[select(2, config:token()) or "found"]
+end
+
 local function showStatus()
-    local reason = select(2, config:token())
     showText(table.concat({
         T(_("Repository: %1"), config:repository() or _("not set")),
         T(_("Branch: %1"), config:branch()),
         T(_("Notes folder: %1"), config:notesDir()),
         T(_("Token file: %1"), config:tokenPath()),
-        TOKEN_STATES[reason or "found"],
+        tokenState(),
     }, "\n"))
 end
 
@@ -407,6 +486,11 @@ function GitNotes:addToMainMenu(menu_items)
                 end,
                 keep_menu_open = true,
                 callback = chooseNotesDir,
+            },
+            {
+                text_func = tokenState,
+                keep_menu_open = true,
+                callback = editToken,
                 separator = true,
             },
             {
