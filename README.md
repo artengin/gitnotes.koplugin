@@ -101,13 +101,12 @@ You can change the folder where the notes are stored in the same menu, under **N
 
 ### Token for a private repository
 
-1. On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Generate a token that has access to this repository only, with the permission **Contents: Read-only** and an expiration date. See the [GitHub guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) for details.
-2. Save the token in a text file named `gitnotes.token`.
-3. Copy the file to the `settings` folder inside the KOReader folder on your device.
+On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Generate a token that has access to one specific repository only, with the permission **Contents: Read-only** and an expiration date. See the [GitHub guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) for details.
 
-**Status** in the plugin menu shows the exact path to the file and whether the token was found.
+There are two ways to give the token to the plugin:
 
-A token is useful for a public repository too. Without one, GitHub allows 60 requests an hour and shows your changes a minute or two after a push.
+- **On the screen.** In the plugin menu, open **Token**, type or paste the token and tap **Save**.
+- **As a file.** Save the token in a text file named `gitnotes.token` and copy it to the `settings` folder inside the KOReader folder on your device.
 
 ## Usage
 
@@ -129,6 +128,7 @@ Other files are skipped. So are hidden files and folders, whose names start with
 - Notes are read-only on the device. Editing is planned for the next version.
 - One repository and one branch at a time. Support for several repositories is planned.
 - Math formulas and Mermaid diagrams are shown as their source text.
+- Without a token, GitHub shows your changes a minute or two after a push.
 
 ## Security
 
