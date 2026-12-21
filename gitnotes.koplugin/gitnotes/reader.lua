@@ -95,9 +95,9 @@ local function stamp(reader, source, files, prefix)
     return "<!-- gitnotes " .. reader.sha1(key) .. " -->"
 end
 
-local function written(reader, path, content)
+local function written(reader, note, path, content)
     local fs = reader.fs
-    local temporary = reader.cacheDir .. "/" .. reader.pid() .. ".tmp"
+    local temporary = reader.cacheDir .. "/" .. note.folder .. "/" .. reader.pid() .. ".tmp"
     local made, err = fs.makePath(dirname(path))
     local file
     if made then
@@ -124,7 +124,7 @@ end
 
 local function refreshed(reader, note, list)
     local files = list or reader:files(note.notes)
-    local copy = reader.cacheDir .. "/" .. note.relative
+    local copy = reader.cacheDir .. "/" .. note.folder .. "/" .. note.relative
     local prefix = imagePrefix(copy, note.notes)
     local source = readAll(reader.fs, note.file)
     local line = stamp(reader, source, files, prefix)
@@ -134,7 +134,7 @@ local function refreshed(reader, note, list)
         local vault = Vault.new(files, reader.lower)
         local text = Prepare.note(withoutBom(source), note.relative, vault, prefix, reader.lower)
         local ok
-        ok, err = written(reader, copy, line .. "\n" .. text)
+        ok, err = written(reader, note, copy, line .. "\n" .. text)
         result.rebuilt = true
         result = ok and result
     end
@@ -149,18 +149,33 @@ function Reader.new(options)
     return reader
 end
 
+local function entryFolder(reader, segment)
+    local found
+    for _, folder in ipairs(reader.folders()) do
+        if isUtf8(segment) and reader.lower(folder) == reader.lower(segment) then
+            found = folder
+        end
+    end
+    return found
+end
+
 function Reader:locate(file)
     local note
     local setting = self.notesDir()
     local notes = setting and self.fs.realpath(setting)
     local real = notes and self.fs.realpath(file)
+    local segment, relative
     if
         real
         and extension(real) == "md"
         and startsWith(real, withSlash(notes))
         and not startsWith(real, withSlash(self.cacheDir))
     then
-        note = { file = real, notes = notes, relative = real:sub(#withSlash(notes) + 1) }
+        segment, relative = real:sub(#withSlash(notes) + 1):match("^([^/]+)/(.+)$")
+    end
+    local folder = segment and entryFolder(self, segment)
+    if folder then
+        note = { file = real, notes = withSlash(notes) .. segment, relative = relative, folder = folder }
     end
     return note
 end

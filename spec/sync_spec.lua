@@ -378,7 +378,7 @@ local function newWorld(setup)
         w.put(MANIFEST, Manifest.serialize(manifest))
     end
 
-    function w.sync(overrides)
+    function w.options(overrides)
         local options = {
             fs = w.fs,
             sha1 = w.sha1,
@@ -417,7 +417,11 @@ local function newWorld(setup)
         for name, value in pairs(overrides or {}) do
             options[name] = value
         end
-        return Sync.new(options):run()
+        return options
+    end
+
+    function w.sync(overrides)
+        return Sync.new(w.options(overrides)):run()
     end
 
     w.mkdirs("/data/settings")
@@ -1621,6 +1625,42 @@ describe("sync from an archive", function()
         assert.are.equal(19, #calls(w, "blob"))
     end)
 
+    it("takes the archive for fewer than 20 downloads when GitHub has no more requests left for them", function()
+        for _, case in ipairs({ { 15, 10 }, { 10, 10 } }) do
+            local w = newWorld()
+            notes(w, case[1])
+            w.github.result.remaining = case[2]
+
+            assert.are.equal(case[1], w.sync().downloaded)
+            assert.are.equal(1, #calls(w, "archive"))
+            assert.are.same({}, calls(w, "blob"))
+        end
+    end)
+
+    it("downloads one by one while GitHub has more requests left than downloads", function()
+        local w = newWorld()
+        notes(w, 9)
+        w.github.result.remaining = 10
+
+        assert.are.equal(9, w.sync().downloaded)
+        assert.are.same({}, calls(w, "archive"))
+        assert.are.equal(9, #calls(w, "blob"))
+    end)
+
+    it("fetches no archive when nothing is left to download and no requests are left", function()
+        local w = newWorld()
+        local files = {}
+        for _, entry in ipairs(notes(w, 3)) do
+            w.put(NOTES .. "/" .. entry.path, w.github.blobs[entry.sha])
+            files[entry.path] = entry.sha
+        end
+        w.saveManifest(files)
+        w.github.result.remaining = 0
+
+        assert.is_nil(w.sync().stop)
+        assert.are.same({ "tree" }, { w.github.calls[1][1], w.github.calls[2] })
+    end)
+
     it("counts only the downloads left after the moves", function()
         local w = newWorld()
         local files, entries = {}, {}
@@ -1864,5 +1904,273 @@ describe("sync after a break", function()
             k = k + 1
         end
         assert.is_true(k > 40)
+    end)
+end)
+
+describe("Sync.runAll", function()
+    local function repository(name, folder, token)
+        local reason
+        if not token then
+            reason = "missing"
+        end
+        return {
+            repository = name,
+            branch = "main",
+            notesDir = NOTES .. "/" .. folder,
+            manifestPath = "/data/settings/gitnotes." .. folder .. ".manifest",
+            cacheDir = CACHE .. "/" .. folder,
+            tokenPath = "/data/settings/gitnotes." .. folder .. ".token",
+            token = function()
+                return token, reason
+            end,
+        }
+    end
+
+    local function answering(w, answers)
+        w.github.tree = function(_, name, branch, token)
+            table.insert(w.github.calls, { "tree", name, branch, token })
+            local answer = answers[name]
+            if answer.throw then
+                error(answer.throw, 0)
+            end
+            return answer.result, answer.err
+        end
+    end
+
+    local function treeOf(entries)
+        return { result = { entries = entries, truncated = false } }
+    end
+
+    local function run(w, repositories, overrides)
+        local started = {}
+        local options = w.options({
+            notesDir = NOTES,
+            repositories = repositories,
+            starting = function(index, count, item)
+                table.insert(started, { index, count, item.repository })
+                return w.stopAt ~= index
+            end,
+        })
+        for name, value in pairs(overrides or {}) do
+            options[name] = value
+        end
+        return Sync.runAll(options), started
+    end
+
+    local function names(list)
+        local result = {}
+        for _, item in ipairs(list) do
+            table.insert(result, item.repository)
+        end
+        return result
+    end
+
+    local function ran(result)
+        local list = {}
+        for _, done in ipairs(result.results) do
+            table.insert(list, done.repository.repository)
+        end
+        return list
+    end
+
+    it("puts README.md of two repositories each into its own folder with its own manifest and token", function()
+        local w = newWorld()
+        local work = w.entry("README.md", "# Work\n")
+        local obsidian = w.entry("README.md", "# Obsidian\n")
+        answering(w, { ["artengin/work"] = treeOf({ work }), ["artengin/obsidian"] = treeOf({ obsidian }) })
+        local repositories = {
+            repository("artengin/work", "work", "ghp_work"),
+            repository("artengin/obsidian", "obsidian"),
+        }
+
+        local result, started = run(w, repositories)
+
+        assert.are.same({ { 1, 2, "artengin/work" }, { 2, 2, "artengin/obsidian" } }, started)
+        assert.is_nil(result.stop)
+        assert.are.same({}, result.left)
+        assert.are.equal(2, #result.results)
+        assert.are.equal(repositories[1], result.results[1].repository)
+        assert.are.same(summary({ downloaded = 1, anonymous = false }), result.results[1].summary)
+        assert.are.same(summary({ downloaded = 1, anonymous = true }), result.results[2].summary)
+        assert.are.equal("# Work\n", w.read(NOTES .. "/work/README.md"))
+        assert.are.equal("# Obsidian\n", w.read(NOTES .. "/obsidian/README.md"))
+        assert.is_nil(w.read(NOTES .. "/README.md"))
+        local workManifest = Manifest.parse(w.read("/data/settings/gitnotes.work.manifest"))
+        local obsidianManifest = Manifest.parse(w.read("/data/settings/gitnotes.obsidian.manifest"))
+        assert.are.same({ "artengin/work", NOTES .. "/work", { ["README.md"] = work.sha } }, {
+            workManifest.repo,
+            workManifest.notes,
+            workManifest.files,
+        })
+        assert.are.same({ "artengin/obsidian", NOTES .. "/obsidian", { ["README.md"] = obsidian.sha } }, {
+            obsidianManifest.repo,
+            obsidianManifest.notes,
+            obsidianManifest.files,
+        })
+        assert.are.same({ "tree", "artengin/work", "main", "ghp_work" }, w.github.calls[1])
+        assert.are.same({ "blob", "artengin/work", work.sha, "ghp_work" }, {
+            w.github.calls[2][1],
+            w.github.calls[2][2],
+            w.github.calls[2][3],
+            w.github.calls[2][4],
+        })
+        assert.are.same({ "tree", "artengin/obsidian", "main" }, w.github.calls[3])
+        assert.is_nil(w.github.calls[4][4])
+    end)
+
+    it("goes on with the next repository after a stop of its own", function()
+        for _, err in ipairs({
+            { kind = "not_found", repository = "artengin/work", branch = "main" },
+            { kind = "rate_limit" },
+            { kind = "auth" },
+            { kind = "network", detail = "closed" },
+        }) do
+            local w = newWorld()
+            answering(w, {
+                ["artengin/work"] = { err = err },
+                ["artengin/obsidian"] = treeOf({ w.entry("README.md", "# Obsidian\n") }),
+            })
+
+            local result = run(w, { repository("artengin/work", "work"), repository("artengin/obsidian", "obsidian") })
+
+            assert.are.same({ "artengin/work", "artengin/obsidian" }, ran(result))
+            assert.are.same(err, result.results[1].summary.stop)
+            assert.are.equal(1, result.results[2].summary.downloaded)
+            assert.is_nil(result.stop)
+            assert.are.same({}, result.left)
+        end
+    end)
+
+    it("stops the whole run on a stop that the next repositories would meet too", function()
+        for _, err in ipairs({
+            { kind = "cancelled" },
+            { kind = "offline" },
+            { kind = "proxy" },
+            { kind = "certificate", date = "2026-12-21" },
+        }) do
+            local w = newWorld()
+            answering(w, {
+                ["artengin/work"] = { err = err },
+                ["artengin/obsidian"] = treeOf({ w.entry("README.md", "# Obsidian\n") }),
+            })
+            local repositories = {
+                repository("artengin/work", "work"),
+                repository("artengin/obsidian", "obsidian"),
+                repository("artengin/notes", "notes"),
+            }
+
+            local result, started = run(w, repositories)
+
+            assert.are.same({ "artengin/work" }, ran(result))
+            assert.are.same(err, result.results[1].summary.stop)
+            assert.are.same({ repositories[2], repositories[3] }, result.left)
+            assert.are.equal(1, #started)
+            assert.are.equal(1, #w.github.calls)
+        end
+    end)
+
+    it("stops the whole run when a repository stops itself by a tap", function()
+        local w = newWorld()
+        answering(w, {
+            ["artengin/work"] = treeOf(many(w, 3)),
+            ["artengin/obsidian"] = treeOf({ w.entry("README.md", "# Obsidian\n") }),
+        })
+        w.cancelAt = 2
+
+        local result = run(w, { repository("artengin/work", "work"), repository("artengin/obsidian", "obsidian") })
+
+        assert.are.same({ kind = "cancelled" }, result.results[1].summary.stop)
+        assert.are.same({ "artengin/obsidian" }, names(result.left))
+    end)
+
+    it("writes an exception into the result of its repository and goes on", function()
+        local w = newWorld()
+        answering(w, {
+            ["artengin/work"] = { throw = "tree exploded" },
+            ["artengin/obsidian"] = treeOf({ w.entry("README.md", "# Obsidian\n") }),
+        })
+
+        local result = run(w, { repository("artengin/work", "work"), repository("artengin/obsidian", "obsidian") })
+
+        assert.are.same({ "artengin/work", "artengin/obsidian" }, ran(result))
+        assert.are.equal("tree exploded", result.results[1].error)
+        assert.is_nil(result.results[1].summary)
+        assert.are.equal(1, result.results[2].summary.downloaded)
+        assert.are.equal("# Obsidian\n", w.read(NOTES .. "/obsidian/README.md"))
+    end)
+
+    it("stops before the next repository when the start of it says so", function()
+        local w = newWorld()
+        answering(w, {
+            ["artengin/work"] = treeOf({ w.entry("README.md", "# Work\n") }),
+            ["artengin/obsidian"] = treeOf({ w.entry("README.md", "# Obsidian\n") }),
+        })
+        w.stopAt = 2
+        local repositories = {
+            repository("artengin/work", "work"),
+            repository("artengin/obsidian", "obsidian"),
+            repository("artengin/notes", "notes"),
+        }
+
+        local result, started = run(w, repositories)
+
+        assert.are.same({ kind = "cancelled" }, result.stop)
+        assert.are.same({ "artengin/work" }, ran(result))
+        assert.are.same({ repositories[2], repositories[3] }, result.left)
+        assert.are.equal(2, #started)
+        assert.is_nil(w.read(NOTES .. "/obsidian/README.md"))
+    end)
+
+    it("checks the network and the notes folder once, before any request", function()
+        local w = newWorld()
+        answering(w, {})
+        w.online = false
+        local repositories = { repository("artengin/work", "work"), repository("artengin/obsidian", "obsidian") }
+
+        local result, started = run(w, repositories)
+
+        assert.are.same({ kind = "offline" }, result.stop)
+        assert.are.same({}, result.results)
+        assert.are.same(repositories, result.left)
+        assert.are.same({}, started)
+        assert.are.same({}, w.github.calls)
+
+        w.online = true
+        w.put("/mnt/ext1", "a file")
+        result = run(w, repositories, { notesDir = "/mnt/ext1/gitnotes" })
+
+        assert.are.same({ kind = "notes", reason = "create", dir = "/mnt/ext1/gitnotes" }, result.stop)
+        assert.are.same(repositories, result.left)
+        assert.are.same({}, w.github.calls)
+
+        w.mkdirs("/data")
+        result = run(w, repositories, { notesDir = "/" })
+
+        assert.are.same({ kind = "notes", reason = "data", dir = "/" }, result.stop)
+        assert.are.same({}, w.github.calls)
+    end)
+
+    it("removes the temporary files v0.1.0 left in the notes folder and keeps the notes beside them", function()
+        local w = newWorld()
+        answering(w, { ["artengin/work"] = treeOf({ w.entry("README.md", "# Work\n") }) })
+        for _, name in ipairs({ ".gitnotes-archive.tmp", ".gitnotes-0123abc.tmp", ".gitnotes-ideas.md", "Old.tmp" }) do
+            w.put(NOTES .. "/" .. name, "x")
+        end
+
+        run(w, { repository("artengin/work", "work") })
+
+        assert.is_nil(w.read(NOTES .. "/.gitnotes-archive.tmp"))
+        assert.is_nil(w.read(NOTES .. "/.gitnotes-0123abc.tmp"))
+        assert.are.equal("x", w.read(NOTES .. "/.gitnotes-ideas.md"))
+        assert.are.equal("x", w.read(NOTES .. "/Old.tmp"))
+    end)
+
+    it("runs nothing for an empty list", function()
+        local w = newWorld()
+
+        local result = run(w, {})
+
+        assert.are.same({ results = {}, left = {} }, result)
+        assert.are.same({}, w.github.calls)
     end)
 end)

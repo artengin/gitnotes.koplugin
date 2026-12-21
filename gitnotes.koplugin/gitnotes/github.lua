@@ -146,9 +146,13 @@ local function fetchTree(github, repository, branch, token)
     if not err then
         local chunks = {}
         local url = API .. name .. "/git/trees/" .. escaped(branch) .. "?recursive=1"
-        err = send(github, params(url, TREE_TYPE, token, collector(chunks)), 200, name, branch)
+        local headers
+        err, headers = send(github, params(url, TREE_TYPE, token, collector(chunks)), 200, name, branch)
         if not err then
             result, err = treeOf(github.decode(table.concat(chunks)))
+        end
+        if result then
+            result.remaining = tonumber(headers and headers["x-ratelimit-remaining"])
         end
     end
     return result, err

@@ -32,6 +32,7 @@ return {
         remove = os.remove,
         makePath = util.makePath,
         rmdir = lfs.rmdir,
+        purgeDir = ffiUtil.purgeDir,
         size = function(path)
             return lfs.attributes(path, "size")
         end,

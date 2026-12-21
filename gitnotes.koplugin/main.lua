@@ -7,6 +7,7 @@ local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("luasettings")
 local PathChooser = require("ui/widget/pathchooser")
 local PluginShare = require("pluginshare")
+local TextViewer = require("ui/widget/textviewer")
 local Trapper = require("ui/trapper")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
@@ -17,9 +18,12 @@ local T = ffiUtil.template
 local Config = require("gitnotes/config")
 local GitHub = require("gitnotes/github")
 local Reader = require("gitnotes/reader")
+local Summary = require("gitnotes/summary")
 local Sync = require("gitnotes/sync")
 local System = require("gitnotes/system")
-local _ = require("gitnotes/i18n").translator(require("gettext").current_lang)
+local lang = require("gettext").current_lang
+local _ = require("gitnotes/i18n").translator(lang)
+local texts = Summary.new(lang)
 
 local TOKEN_STATES = {
     found = _("Token: set"),
@@ -31,23 +35,20 @@ local TOKEN_INVALID =
     _("The token has characters a GitHub token never has, such as a space or a line break. Copy it again as one piece.")
 local TOKEN_QUESTION =
     _("This does not look like a whole GitHub token. Check that it was copied in full. Save it anyway?")
+local REMOVE_QUESTION =
+    _("Remove %1 from the list? Its notes stay in %2. Delete that folder in the file manager if not needed.")
+local REFUSALS = {
+    invalid = _("Enter the repository as owner/name, for example artengin/notes."),
+    duplicate = _("This repository is already in the list."),
+    entry = _("This repository is no longer in the list."),
+    taken = _("A folder with this name already exists. Choose another name."),
+    unsafe = _("This name cannot be used for a folder. Choose another name."),
+}
 local TOKEN_REFUSALS = {
     empty = _("Enter the token."),
     invalid = TOKEN_INVALID,
+    entry = REFUSALS.entry,
 }
-local SKIP_REASONS = {
-    { "extension", _("file type") },
-    { "hidden", _("hidden") },
-    { "excalidraw", _("Excalidraw drawing") },
-    { "lfs", _("Git LFS") },
-    { "size", _("larger than 100 MB") },
-    { "conflict", _("same name in another case") },
-    { "fat", _("name not allowed on the device") },
-    { "long", _("name too long") },
-    { "link", _("symbolic link") },
-    { "unsafe", _("unsafe path") },
-}
-local LIST_LIMIT = 5
 
 local data_dir = DataStorage:getDataDir()
 local settings_dir = DataStorage:getSettingsDir()
@@ -59,9 +60,16 @@ end
 local config = Config.new({
     settings = LuaSettings:open(settings_dir .. "/gitnotes.lua"),
     settings_dir = settings_dir,
+    cache_dir = cache_dir,
     default_notes_dir = default_notes_dir,
     fs = System.fs,
+    lower = System.lower,
 })
+
+local called, migrated, migration_error = pcall(config.migrate, config)
+if not (called and migrated) then
+    logger.warn("gitnotes: cannot migrate the settings", tostring(called and migration_error or migrated))
+end
 
 local reader = Reader.new({
     fs = System.fs,
@@ -71,6 +79,9 @@ local reader = Reader.new({
     warn = logger.warn,
     notesDir = function()
         return config:notesDir()
+    end,
+    folders = function()
+        return config:folders()
     end,
     cacheDir = cache_dir,
     modules = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") .. "/gitnotes",
@@ -90,127 +101,6 @@ local function readFile(path)
     return content
 end
 
-local STOPS = {
-    repository = _("Set the repository first, as owner/name."),
-    token = function(stop)
-        local text = _("The token file has characters a GitHub token never has: %1")
-        if stop.reason == "empty" then
-            text = _("The token file is empty: %1")
-        end
-        return T(text, config:tokenPath())
-    end,
-    offline = _("No network connection. Turn on Wi-Fi and try again."),
-    notes = function(stop)
-        local text = _("Cannot create the notes folder: %1")
-        if stop.reason == "data" then
-            text = _("The notes folder cannot hold the KOReader data folder: %1")
-        end
-        return T(text, stop.dir or config:notesDir())
-    end,
-    truncated = _("The repository is too large: GitHub sent only part of its file list."),
-    nothing = _("The repository has no files to download."),
-    declined = _("Nothing was changed."),
-    cancelled = _("Synchronization was stopped."),
-    manifest = function(stop)
-        return T(_("Cannot save the list of synchronized files: %1"), tostring(stop.detail))
-    end,
-    branch = _("Set the branch first."),
-    auth = _("GitHub did not accept the token. It may have expired: set a new one."),
-    rate_limit = _("GitHub request limit reached. Try again in an hour."),
-    not_found = function(stop, summary)
-        local text = T(
-            _("Repository %1 or its branch %2 was not found on GitHub."),
-            stop.repository or config:repository(),
-            stop.branch or config:branch()
-        )
-        if summary.anonymous then
-            text = text .. "\n" .. _("A private repository needs a token.")
-        end
-        return text
-    end,
-    empty = _("The repository is empty."),
-    moved = _("The repository has moved or was renamed. Check its name."),
-    http = function(stop)
-        return T(_("GitHub answered with code %1. Try again later."), stop.status)
-    end,
-    proxy = _("Turn off the HTTP proxy in the KOReader network settings."),
-    timeout = _("GitHub did not answer in time. Try again."),
-    certificate = function(stop)
-        return T(_("Cannot verify the certificate of GitHub. The device date is %1: check the clock."), stop.date)
-    end,
-    network = function(stop)
-        return T(_("Network error: %1"), tostring(stop.detail))
-    end,
-    file = function(stop)
-        return T(_("Cannot write a file: %1"), tostring(stop.detail))
-    end,
-    response = _("GitHub sent a response that cannot be read."),
-}
-
-local function stopText(stop, summary)
-    local describe = STOPS[stop.kind]
-    local text = T(_("Synchronization stopped: %1"), stop.kind)
-    if type(describe) == "function" then
-        text = describe(stop, summary)
-    elseif describe then
-        text = describe
-    end
-    return text
-end
-
-local function pathList(label, paths)
-    local shown = {}
-    for index = 1, math.min(#paths, LIST_LIMIT) do
-        table.insert(shown, paths[index])
-    end
-    if #paths > LIST_LIMIT then
-        table.insert(shown, "…")
-    end
-    return T(label, #paths) .. "\n" .. table.concat(shown, "\n")
-end
-
-local function skippedText(skipped)
-    local counts = {}
-    for _, item in ipairs(skipped) do
-        counts[item.reason] = (counts[item.reason] or 0) + 1
-    end
-    local parts = {}
-    for _, reason in ipairs(SKIP_REASONS) do
-        if counts[reason[1]] then
-            table.insert(parts, reason[2] .. ": " .. counts[reason[1]])
-        end
-    end
-    return T(_("Skipped: %1 (%2)"), #skipped, table.concat(parts, ", "))
-end
-
-local function summaryText(summary)
-    local lines = {}
-    if summary.stop then
-        table.insert(lines, stopText(summary.stop, summary))
-    end
-    if summary.downloaded then
-        table.insert(lines, T(_("Downloaded: %1"), summary.downloaded))
-        table.insert(lines, T(_("Moved: %1"), summary.moved))
-        table.insert(lines, T(_("Deleted: %1"), summary.deleted))
-    end
-    if summary.skipped and #summary.skipped > 0 then
-        table.insert(lines, skippedText(summary.skipped))
-    end
-    if summary.modified and #summary.modified > 0 then
-        table.insert(lines, pathList(_("Changed on the reader, left as is: %1"), summary.modified))
-    end
-    if summary.failed and #summary.failed > 0 then
-        table.insert(lines, pathList(_("Not downloaded: %1"), summary.failed))
-    end
-    if summary.undeleted and #summary.undeleted > 0 then
-        table.insert(lines, pathList(_("Not deleted: %1"), summary.undeleted))
-    end
-    if summary.previous then
-        table.insert(lines, T(_("The previous notes folder was left as is: %1"), summary.previous))
-    end
-    return table.concat(lines, "\n")
-end
-
 local function showText(text)
     UIManager:show(InfoMessage:new({ text = text }))
 end
@@ -226,10 +116,36 @@ local function refreshFiles()
     end
 end
 
-local function synchronize()
+local function entryOf(folder)
+    return config:entry(folder) or { repository = folder, branch = "", folder = folder }
+end
+
+local function repositoryOf(entry)
+    local folder = entry.folder
+    return {
+        repository = entry.repository,
+        branch = entry.branch,
+        notesDir = config:notesPath(folder),
+        manifestPath = config:manifestPath(folder),
+        cacheDir = config:cachePath(folder),
+        tokenPath = config:tokenPath(folder),
+        token = function()
+            return config:token(folder)
+        end,
+    }
+end
+
+local function synchronize(entries)
     Trapper:setPausedText(_("Stop synchronization?"), _("Stop"), _("Continue"))
     Trapper:info(_("Synchronizing…"))
-    local sync = Sync.new({
+    local repositories = {}
+    for _, entry in ipairs(entries) do
+        table.insert(repositories, repositoryOf(entry))
+    end
+    local current = ""
+    local paused = PluginShare.pause_auto_suspend
+    PluginShare.pause_auto_suspend = true
+    local ok, result = pcall(Sync.runAll, {
         fs = System.fs,
         sha1 = System.sha1,
         lower = System.lower,
@@ -238,20 +154,18 @@ local function synchronize()
         unpacker = System.unpacker,
         metadata = System.metadata,
         online = System.online,
-        token = function()
-            return config:token()
-        end,
-        repository = config:repository(),
-        branch = config:branch(),
         notesDir = config:notesDir(),
         dataDir = data_dir,
-        cacheDir = cache_dir,
-        manifestPath = config:manifestPath(),
+        repositories = repositories,
+        starting = function(index, count, repository)
+            current = repository.repository
+            return Trapper:info(T(_("Repository %1 of %2: %3"), index, count, current))
+        end,
         progress = function(n, m)
-            return Trapper:info(T(_("Synchronizing: %1 of %2"), n, m))
+            return Trapper:info(current .. "\n" .. T(_("Synchronizing: %1 of %2"), n, m))
         end,
         downloading = function(megabytes)
-            Trapper:info(T(_("Downloading the archive: %1 MB"), megabytes), true, true)
+            Trapper:info(current .. "\n" .. T(_("Downloading the archive: %1 MB"), megabytes), true, true)
         end,
         confirm = function(old, new)
             local text = table.concat({
@@ -262,19 +176,31 @@ local function synchronize()
             return Trapper:confirm(text, _("Cancel"), _("Synchronize"))
         end,
     })
-    local paused = PluginShare.pause_auto_suspend
-    PluginShare.pause_auto_suspend = true
-    local ok, result = pcall(sync.run, sync)
     PluginShare.pause_auto_suspend = paused
     Trapper:reset()
     local text
     if ok then
-        text = summaryText(result)
+        text = texts.run(result)
     else
         logger.warn("gitnotes: synchronization failed", result)
         text = T(_("Synchronization failed: %1"), tostring(result))
     end
-    showText(text)
+    local viewer
+    viewer = TextViewer:new({
+        title = _("Git Notes"),
+        text = text,
+        buttons_table = {
+            {
+                {
+                    text = _("Close"),
+                    callback = function()
+                        viewer:onClose()
+                    end,
+                },
+            },
+        },
+    })
+    UIManager:show(viewer)
     refreshFiles()
 end
 
@@ -313,23 +239,17 @@ local function editText(title, value, hint, accept, touchmenu)
     dialog:onShowKeyboard()
 end
 
-local function editRepository(touchmenu)
-    editText(_("Repository"), config:repository(), "owner/name", function(text)
-        local message
-        if GitHub.repositoryName(text) then
-            config:setRepository(text)
-        else
-            message = _("Enter the repository as owner/name, for example artengin/notes.")
-        end
-        return message
+local function editRepository(folder, touchmenu)
+    editText(_("Repository"), entryOf(folder).repository, "owner/name", function(text)
+        return REFUSALS[select(2, config:setRepository(folder, text))]
     end, touchmenu)
 end
 
-local function editBranch(touchmenu)
-    editText(_("Branch"), config:branch(), "main", function(text)
+local function editBranch(folder, touchmenu)
+    editText(_("Branch"), entryOf(folder).branch, "main", function(text)
         local message
         if text ~= "" then
-            config:setBranch(text)
+            message = REFUSALS[select(2, config:setBranch(folder, text))]
         else
             message = _("Enter the branch name.")
         end
@@ -337,10 +257,10 @@ local function editBranch(touchmenu)
     end, touchmenu)
 end
 
-local function editToken(touchmenu)
+local function editToken(folder, touchmenu)
     local dialog
     local function save(text)
-        local ok, reason, detail = config:setToken(text)
+        local ok, reason, detail = config:setToken(folder, text)
         if ok then
             UIManager:close(dialog)
             touchmenu:updateItems()
@@ -359,11 +279,11 @@ local function editToken(touchmenu)
             end,
         },
     }
-    if select(2, config:token()) ~= "missing" then
+    if select(2, config:token(folder)) ~= "missing" then
         table.insert(row, {
             text = _("Remove"),
             callback = function()
-                local ok, err = config:removeToken()
+                local ok, err = config:removeToken(folder)
                 if ok then
                     UIManager:close(dialog)
                     touchmenu:updateItems()
@@ -414,23 +334,24 @@ local function chooseNotesDir(touchmenu)
                 touchmenu:updateItems()
             else
                 err.dir = path
-                showText(stopText(err, {}))
+                showText(texts.stop(err, {}))
             end
         end,
     }))
 end
 
-local function tokenState()
-    return TOKEN_STATES[select(2, config:token()) or "found"]
+local function tokenState(folder)
+    return TOKEN_STATES[select(2, config:token(folder)) or "found"]
 end
 
-local function showStatus()
+local function showStatus(folder)
+    local entry = entryOf(folder)
     showText(table.concat({
-        T(_("Repository: %1"), config:repository() or _("not set")),
-        T(_("Branch: %1"), config:branch()),
-        T(_("Notes folder: %1"), config:notesDir()),
-        T(_("Token file: %1"), config:tokenPath()),
-        tokenState(),
+        T(_("Repository: %1"), entry.repository),
+        T(_("Branch: %1"), entry.branch),
+        T(_("Notes folder: %1"), config:notesPath(folder)),
+        T(_("Token file: %1"), config:tokenPath(folder)),
+        tokenState(folder),
     }, "\n"))
 end
 
@@ -452,54 +373,153 @@ function GitNotes:addToMainMenu(menu_items)
     menu_items.gitnotes = {
         text = _("Git Notes"),
         sorting_hint = "tools",
-        sub_item_table = {
-            {
-                text = _("Synchronize"),
-                callback = function()
-                    self:synchronize()
-                end,
-            },
-            {
-                text = _("Open notes folder"),
-                callback = function()
-                    self:openNotes()
-                end,
-                separator = true,
-            },
-            {
-                text_func = function()
-                    return T(_("Repository: %1"), config:repository() or _("not set"))
-                end,
-                keep_menu_open = true,
-                callback = editRepository,
-            },
-            {
-                text_func = function()
-                    return T(_("Branch: %1"), config:branch())
-                end,
-                keep_menu_open = true,
-                callback = editBranch,
-            },
-            {
-                text_func = function()
-                    return T(_("Notes folder: %1"), config:notesDir())
-                end,
-                keep_menu_open = true,
-                callback = chooseNotesDir,
-            },
-            {
-                text_func = tokenState,
-                keep_menu_open = true,
-                callback = editToken,
-                separator = true,
-            },
-            {
-                text = _("Status"),
-                keep_menu_open = true,
-                callback = showStatus,
-            },
+        sub_item_table_func = function()
+            return self:menuItems()
+        end,
+    }
+end
+
+function GitNotes:menuItems()
+    local items = {
+        {
+            text = _("Synchronize all"),
+            callback = function()
+                self:synchronize(config:entries())
+            end,
+        },
+        {
+            text = _("Open notes folder"),
+            callback = function()
+                self:openNotes(config:notesDir())
+            end,
+            separator = true,
         },
     }
+    for _, entry in ipairs(config:entries()) do
+        local folder = entry.folder
+        table.insert(items, {
+            text_func = function()
+                return entryOf(folder).repository
+            end,
+            sub_item_table = self:repositoryItems(folder),
+        })
+    end
+    table.insert(items, {
+        text = _("Add repository"),
+        keep_menu_open = true,
+        callback = function(touchmenu)
+            self:addRepository(touchmenu)
+        end,
+        separator = true,
+    })
+    table.insert(items, {
+        text_func = function()
+            return T(_("Notes folder: %1"), config:notesDir())
+        end,
+        keep_menu_open = true,
+        callback = chooseNotesDir,
+    })
+    return items
+end
+
+function GitNotes:repositoryItems(folder)
+    return {
+        {
+            text = _("Synchronize"),
+            callback = function()
+                self:synchronize({ entryOf(folder) })
+            end,
+        },
+        {
+            text = _("Open notes folder"),
+            callback = function()
+                self:openNotes(config:notesPath(folder))
+            end,
+            separator = true,
+        },
+        {
+            text_func = function()
+                return T(_("Repository: %1"), entryOf(folder).repository)
+            end,
+            keep_menu_open = true,
+            callback = function(touchmenu)
+                editRepository(folder, touchmenu)
+            end,
+        },
+        {
+            text_func = function()
+                return T(_("Branch: %1"), entryOf(folder).branch)
+            end,
+            keep_menu_open = true,
+            callback = function(touchmenu)
+                editBranch(folder, touchmenu)
+            end,
+        },
+        {
+            text_func = function()
+                return tokenState(folder)
+            end,
+            keep_menu_open = true,
+            callback = function(touchmenu)
+                editToken(folder, touchmenu)
+            end,
+            separator = true,
+        },
+        {
+            text = _("Status"),
+            keep_menu_open = true,
+            callback = function()
+                showStatus(folder)
+            end,
+        },
+        {
+            text = _("Remove"),
+            keep_menu_open = true,
+            callback = function(touchmenu)
+                self:removeRepository(folder, touchmenu)
+            end,
+        },
+    }
+end
+
+function GitNotes:addRepository(touchmenu)
+    editText(_("Repository"), "", "owner/name", function(text)
+        local name, reason = config:checkRepository(text)
+        if name then
+            UIManager:nextTick(function()
+                self:chooseFolder(name, touchmenu)
+            end)
+        end
+        return REFUSALS[reason]
+    end, touchmenu)
+end
+
+function GitNotes:chooseFolder(name, touchmenu)
+    editText(_("Folder"), config:suggestFolder(name), nil, function(text)
+        local entry, reason = config:add(name, text)
+        if entry then
+            touchmenu.item_table = self:menuItems()
+        end
+        return REFUSALS[reason]
+    end, touchmenu)
+end
+
+function GitNotes:removeRepository(folder, touchmenu)
+    UIManager:show(ConfirmBox:new({
+        text = T(REMOVE_QUESTION, entryOf(folder).repository, config:notesPath(folder)),
+        cancel_text = _("Cancel"),
+        ok_text = _("Remove"),
+        ok_callback = function()
+            local ok, err = config:remove(folder)
+            if ok then
+                touchmenu.item_table = self:menuItems()
+                touchmenu:updateItems()
+                table.remove(touchmenu.item_table_stack)
+            else
+                showText(T(_("Cannot remove the repository: %1"), tostring(err)))
+            end
+        end,
+    }))
 end
 
 function GitNotes:leaveDocument()
@@ -510,15 +530,21 @@ function GitNotes:leaveDocument()
     end
 end
 
-function GitNotes:synchronize()
-    self:leaveDocument()
-    UIManager:nextTick(function()
-        Trapper:wrap(synchronize)
-    end)
+function GitNotes:synchronize(entries)
+    if #entries == 0 then
+        showText(_("Add a repository first."))
+    else
+        self:leaveDocument()
+        UIManager:nextTick(function()
+            Trapper:wrap(function()
+                synchronize(entries)
+            end)
+        end)
+    end
 end
 
-function GitNotes:openNotes()
-    local real, err = Sync.notesFolder(System.fs, config:notesDir(), data_dir)
+function GitNotes:openNotes(dir)
+    local real, err = Sync.notesFolder(System.fs, dir, data_dir)
     if real then
         local FileManager = require("apps/filemanager/filemanager")
         if self.ui.document then
@@ -528,7 +554,8 @@ function GitNotes:openNotes()
             FileManager.instance.file_chooser:changeToPath(real)
         end
     else
-        showText(stopText(err, {}))
+        err.dir = dir
+        showText(texts.stop(err, {}))
     end
 end
 

@@ -54,6 +54,10 @@ function Paths.unsafe(path)
     return path:find("[%z\1-\31\127\\]") ~= nil or anySegment(path, isUnsafeSegment)
 end
 
+function Paths.unsafeName(name)
+    return name:find("/") ~= nil or Paths.unsafe(name) or isHiddenSegment(name) or isFatUnsafeSegment(name)
+end
+
 local function rejection(entry)
     local reason
     if Paths.unsafe(entry.path) then
