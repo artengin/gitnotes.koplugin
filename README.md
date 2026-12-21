@@ -19,7 +19,7 @@
   <a href="#usage">Usage</a>
 </p>
 
-A [KOReader](https://koreader.rocks) plugin that syncs the notes from your GitHub repository to your e-reader. Links between notes work, images are in place, and the formatting looks the way you meant it.
+A [KOReader](https://koreader.rocks) plugin that syncs notes from GitHub repositories to your e-reader. Links between notes work, images are in place, and the formatting looks the way you meant it.
 
 <div align="center">
 <table>
@@ -48,14 +48,15 @@ KOReader opens `.md` files on its own, but it shows wikilinks, embeds, callouts,
 
 ### Synchronization
 
-- **One tap.** Tap **Synchronize**: new and changed files are downloaded, and files deleted from the repository disappear from the device.
+- **One tap.** Tap **Synchronize all**: new and changed files are downloaded, and files deleted from the repository disappear from the device.
 - **A dropped connection does no harm.** A half-downloaded file never replaces a note, and an interrupted synchronization picks up what is left the next time.
 - **Direct.** Notes go from GitHub straight to the device. No Git is needed on the device.
 - **Any repository.** An Obsidian vault, project documentation, lecture notes or a book. A public repository works right away, a private one needs a read-only token.
+- **Several repositories.** Each repository has its own folder, branch and token. Synchronize them all at once or one at a time. Links between files work within one repository.
 
 ### Your files
 
-- **Plain files.** Notes are stored on the device as `.md` files, in the same folders as in the repository, and the plugin does not change them. KOReader opens them without the plugin too.
+- **Plain files.** Notes are stored on the device as `.md` files with the same structure as in the repository, and the plugin does not change them. KOReader opens them without the plugin too.
 - **Bookmarks move along.** Rename a note or move it to another folder without changing its text, and its bookmarks and reading progress are kept.
 
 ## How it differs from copying files
@@ -86,32 +87,36 @@ Where the KOReader folder is:
 | Android | `koreader` in the internal storage |
 | Linux | `~/.config/koreader` |
 
-To update the plugin, replace the `gitnotes.koplugin` folder with the new version and restart KOReader. To remove the plugin, delete that folder: the notes stay on the device as plain files. If you added a token for a private repository, delete its file `settings/gitnotes.token` too: it is stored apart from the plugin.
+To update the plugin, replace the `gitnotes.koplugin` folder with the new version and restart KOReader. To remove the plugin, delete that folder: the notes stay on the device as plain files. If you added tokens, delete their files `settings/gitnotes.*.token` too: they are stored apart from the plugin.
 
 ## Setup
 
 In the KOReader menu, open the tools tab (the wrench and screwdriver icon) and choose **Git Notes**.
 
-- **Repository.** Enter it as `owner/name`. This is the only required setting.
-- **Branch.** It is already set to `main`. Change it only if the main branch of your repository has another name, such as `master`.
+- **Add repository.** Enter the repository as `owner/name`, then confirm or change the name of its folder.
+- **Branch.** Every repository has its own menu in **Git Notes**. The branch there is already set to `main`. Change it only if the main branch of your repository has another name, such as `master`.
 
 A public repository needs nothing else.
 
-You can change the folder where the notes are stored in the same menu, under **Notes folder**. The folder belongs to the plugin: it overwrites and deletes files there to match the repository, so do not keep your own files in it.
+All notes are stored in one folder, and every repository gets its own subfolder in it. You can change that folder in the same menu, under **Notes folder**. The folder belongs to the plugin: it overwrites and deletes files there to match the repositories, so do not keep your own files in it.
+
+To stop synchronizing a repository, choose **Remove** in its menu. The repository leaves the list, and its notes stay on the device as plain files.
 
 ### Token for a private repository
 
 On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Generate a token that has access to one specific repository only, with the permission **Contents: Read-only** and an expiration date. See the [GitHub guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) for details.
 
-There are two ways to give the token to the plugin:
+Every repository has its own token. There are two ways to give it to the plugin:
 
-- **On the screen.** In the plugin menu, open **Token**, type or paste the token and tap **Save**.
-- **As a file.** Save the token in a text file named `gitnotes.token` and copy it to the `settings` folder inside the KOReader folder on your device.
+- **On the screen.** In the menu of the repository, open **Token**, type or paste the token and tap **Save**.
+- **As a file.** Save the token in a text file named `gitnotes.<folder>.token`, where `<folder>` is the name of the repository folder, and copy it to the `settings` folder inside the KOReader folder on your device. **Status** in the menu of the repository shows the exact file name.
+
+Without a token, GitHub limits the number of requests per hour, and the limit is shared by all devices on your network. With a token there is practically no limit. So if you synchronize often or have several repositories, add a token for a public repository too.
 
 ## Usage
 
 1. Turn on Wi-Fi.
-2. Tap **Synchronize**. At the end the plugin shows how many files were downloaded, moved, deleted and skipped.
+2. Tap **Synchronize all**. To synchronize one repository, tap **Synchronize** in its menu. At the end the plugin shows for every repository how many files were downloaded, moved, deleted and skipped.
 3. Tap **Open notes folder** and open a note like any book.
 
 ## What is synchronized
@@ -126,7 +131,6 @@ Other files are skipped. So are hidden files and folders, whose names start with
 ## Limitations
 
 - Notes are read-only on the device. Editing is planned for the next version.
-- One repository and one branch at a time. Support for several repositories is planned.
 - Math formulas and Mermaid diagrams are shown as their source text.
 
 ## Security
