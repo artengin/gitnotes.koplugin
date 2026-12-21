@@ -96,6 +96,23 @@ describe("github.tree", function()
         end
     end)
 
+    it("gives the requests left in the rate limit when GitHub names them", function()
+        local answer = tree({ tree = { ENTRY }, truncated = false })
+        answer.headers = { ["x-ratelimit-remaining"] = "57" }
+        local github = harness({ answer })
+
+        assert.are.same(
+            { entries = { ENTRY }, truncated = false, remaining = 57 },
+            github:tree("owner/notes", "main", nil)
+        )
+    end)
+
+    it("gives no requests left when GitHub does not name them", function()
+        local github = harness({ tree({ tree = { ENTRY }, truncated = false }) })
+
+        assert.is_nil(github:tree("owner/notes", "main", nil).remaining)
+    end)
+
     it("asks api.github.com for the recursive tree with a verified certificate and no redirects", function()
         local github, state = harness({ tree({ tree = {}, truncated = false }) })
 

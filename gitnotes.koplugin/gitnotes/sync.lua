@@ -18,6 +18,7 @@ local LFS_SIZE = 1024
 local PROGRESS_EVERY = 1
 local LFS_PREFIX = "version https://git-lfs.github.com/spec/v1"
 local FILE_ERRORS = { http = true }
+local STOP_ALL = { cancelled = true, offline = true, proxy = true, certificate = true }
 local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
 local CACHE_TEMPORARY = "%.tmp$"
 
@@ -86,9 +87,8 @@ local function saved(sync, job)
     return not ok and { kind = "manifest", detail = err } or nil
 end
 
-local function cleanup(sync, notes)
-    local fs = sync.fs
-    for _, place in ipairs({ { notes, NOTES_TEMPORARY }, { sync.cacheDir, CACHE_TEMPORARY } }) do
+local function cleanup(fs, places)
+    for _, place in ipairs(places) do
         local names = {}
         if fs.mode(place[1]) == "directory" then
             for name in fs.dir(place[1]) do
@@ -380,7 +380,8 @@ local function execute(sync, job, plan)
     for _, entry in ipairs(downloads) do
         wanted[entry.path] = entry
     end
-    if not stop and #downloads >= ARCHIVE_FROM then
+    local remaining = job.remaining
+    if not stop and #downloads > 0 and (#downloads >= ARCHIVE_FROM or remaining and #downloads >= remaining) then
         stop = unpacked(sync, job, wanted)
     end
     for _, entry in ipairs(downloads) do
@@ -433,7 +434,7 @@ local function apply(sync, job, selected)
     then
         stop = { kind = "declined" }
     else
-        cleanup(sync, job.notes)
+        cleanup(fs, { { job.notes, NOTES_TEMPORARY }, { sync.cacheDir, CACHE_TEMPORARY } })
         stop = execute(sync, job, plan)
         addLfs(summary, current)
     end
@@ -455,7 +456,7 @@ end
 
 local function fetch(sync, token, summary)
     local tree, err = sync.github:tree(sync.repository, sync.branch, token)
-    local selected
+    local selected, remaining = nil, tree and tree.remaining
     if tree and tree.truncated then
         err = { kind = "truncated" }
     elseif tree then
@@ -469,7 +470,7 @@ local function fetch(sync, token, summary)
             end
         end
     end
-    return selected, err
+    return selected, err, remaining
 end
 
 function Sync.new(options)
@@ -493,18 +494,73 @@ end
 function Sync:run()
     local token, stop = preflight(self)
     local summary = { anonymous = token == nil }
-    local selected, notes
+    local selected, notes, remaining
     if not stop then
-        selected, stop = fetch(self, token, summary)
+        selected, stop, remaining = fetch(self, token, summary)
     end
     if not stop then
         notes, stop = Sync.notesFolder(self.fs, self.notesDir, self.dataDir)
     end
     if not stop then
-        stop = apply(self, { token = token, notes = notes, summary = summary }, selected)
+        stop = apply(self, { token = token, notes = notes, summary = summary, remaining = remaining }, selected)
     end
     summary.stop = stop
     return summary
+end
+
+local function combined(options, repository)
+    local result = {}
+    for name, value in pairs(options) do
+        result[name] = value
+    end
+    for name, value in pairs(repository) do
+        result[name] = value
+    end
+    return result
+end
+
+local function shared(options)
+    local stop
+    if not options.online() then
+        stop = { kind = "offline" }
+    else
+        local real, err = Sync.notesFolder(options.fs, options.notesDir, options.dataDir)
+        if err then
+            err.dir = options.notesDir
+            stop = err
+        else
+            cleanup(options.fs, { { real, NOTES_TEMPORARY } })
+        end
+    end
+    return stop
+end
+
+function Sync.runAll(options)
+    local repositories = options.repositories
+    local result = { results = {}, left = {} }
+    local stop = shared(options)
+    local ended = stop ~= nil
+    for index, repository in ipairs(repositories) do
+        if not ended and not options.starting(index, #repositories, repository) then
+            ended, stop = true, { kind = "cancelled" }
+        end
+        if ended then
+            table.insert(result.left, repository)
+        else
+            local sync = Sync.new(combined(options, repository))
+            local ok, summary = pcall(sync.run, sync)
+            local done = { repository = repository }
+            if ok then
+                done.summary = summary
+                ended = summary.stop ~= nil and STOP_ALL[summary.stop.kind] == true
+            else
+                done.error = tostring(summary)
+            end
+            table.insert(result.results, done)
+        end
+    end
+    result.stop = stop
+    return result
 end
 
 return Sync

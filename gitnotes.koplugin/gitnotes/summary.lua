@@ -1,0 +1,207 @@
+local I18n = require("gitnotes/i18n")
+
+local LIST_LIMIT = 5
+
+local Summary = {}
+
+local function T(text, ...)
+    local values = { ... }
+    return (text:gsub("%%(%d)", function(index)
+        return tostring(values[tonumber(index)])
+    end))
+end
+
+local function count(list)
+    return list and #list or 0
+end
+
+local function unchanged(summary)
+    return not summary.stop
+        and summary.downloaded == 0
+        and summary.moved == 0
+        and summary.deleted == 0
+        and count(summary.modified) + count(summary.failed) + count(summary.undeleted) == 0
+        and not summary.previous
+end
+
+local function names(repositories)
+    local list = {}
+    for _, repository in ipairs(repositories) do
+        table.insert(list, repository.repository)
+    end
+    return table.concat(list, ", ")
+end
+
+function Summary.new(lang)
+    local _ = I18n.translator(lang)
+    local texts = {}
+
+    local SKIP_REASONS = {
+        { "extension", _("file type") },
+        { "hidden", _("hidden") },
+        { "excalidraw", _("Excalidraw drawing") },
+        { "lfs", _("Git LFS") },
+        { "size", _("larger than 100 MB") },
+        { "conflict", _("same name in another case") },
+        { "fat", _("name not allowed on the device") },
+        { "long", _("name too long") },
+        { "link", _("symbolic link") },
+        { "unsafe", _("unsafe path") },
+    }
+
+    local STOPS = {
+        repository = _("Set the repository first, as owner/name."),
+        token = function(stop, _summary, repository)
+            local text = _("The token file has characters a GitHub token never has: %1")
+            if stop.reason == "empty" then
+                text = _("The token file is empty: %1")
+            end
+            return T(text, repository.tokenPath)
+        end,
+        offline = _("No network connection. Turn on Wi-Fi and try again."),
+        notes = function(stop, _summary, repository)
+            local text = _("Cannot create the notes folder: %1")
+            if stop.reason == "data" then
+                text = _("The notes folder cannot hold the KOReader data folder: %1")
+            end
+            return T(text, stop.dir or repository.notesDir)
+        end,
+        truncated = _("The repository is too large: GitHub sent only part of its file list."),
+        nothing = _("The repository has no files to download."),
+        declined = _("Nothing was changed."),
+        cancelled = _("Synchronization was stopped."),
+        manifest = function(stop)
+            return T(_("Cannot save the list of synchronized files: %1"), tostring(stop.detail))
+        end,
+        branch = _("Set the branch first."),
+        auth = _("GitHub did not accept the token. It may have expired: set a new one."),
+        rate_limit = _("GitHub request limit reached. Try again in an hour."),
+        not_found = function(stop, summary, repository)
+            local text = T(
+                _("Repository %1 or its branch %2 was not found on GitHub."),
+                stop.repository or repository.repository,
+                stop.branch or repository.branch
+            )
+            if summary.anonymous then
+                text = text .. "\n" .. _("A private repository needs a token.")
+            end
+            return text
+        end,
+        empty = _("The repository is empty."),
+        moved = _("The repository has moved or was renamed. Check its name."),
+        http = function(stop)
+            return T(_("GitHub answered with code %1. Try again later."), stop.status)
+        end,
+        proxy = _("Turn off the HTTP proxy in the KOReader network settings."),
+        timeout = _("GitHub did not answer in time. Try again."),
+        certificate = function(stop)
+            return T(_("Cannot verify the certificate of GitHub. The device date is %1: check the clock."), stop.date)
+        end,
+        network = function(stop)
+            return T(_("Network error: %1"), tostring(stop.detail))
+        end,
+        file = function(stop)
+            return T(_("Cannot write a file: %1"), tostring(stop.detail))
+        end,
+        response = _("GitHub sent a response that cannot be read."),
+    }
+
+    local function pathList(label, paths)
+        local shown = {}
+        for index = 1, math.min(#paths, LIST_LIMIT) do
+            table.insert(shown, paths[index])
+        end
+        if #paths > LIST_LIMIT then
+            table.insert(shown, "…")
+        end
+        return T(label, #paths) .. "\n" .. table.concat(shown, "\n")
+    end
+
+    local function skippedText(skipped)
+        local counts = {}
+        for _, item in ipairs(skipped) do
+            counts[item.reason] = (counts[item.reason] or 0) + 1
+        end
+        local parts = {}
+        for _, reason in ipairs(SKIP_REASONS) do
+            if counts[reason[1]] then
+                table.insert(parts, reason[2] .. ": " .. counts[reason[1]])
+            end
+        end
+        return T(_("Skipped: %1 (%2)"), #skipped, table.concat(parts, ", "))
+    end
+
+    local function summaryLines(summary, repository)
+        local lines = {}
+        if summary.stop then
+            table.insert(lines, texts.stop(summary.stop, summary, repository))
+        end
+        if summary.downloaded then
+            table.insert(lines, T(_("Downloaded: %1"), summary.downloaded))
+            table.insert(lines, T(_("Moved: %1"), summary.moved))
+            table.insert(lines, T(_("Deleted: %1"), summary.deleted))
+        end
+        if count(summary.skipped) > 0 then
+            table.insert(lines, skippedText(summary.skipped))
+        end
+        if count(summary.modified) > 0 then
+            table.insert(lines, pathList(_("Changed on the reader, left as is: %1"), summary.modified))
+        end
+        if count(summary.failed) > 0 then
+            table.insert(lines, pathList(_("Not downloaded: %1"), summary.failed))
+        end
+        if count(summary.undeleted) > 0 then
+            table.insert(lines, pathList(_("Not deleted: %1"), summary.undeleted))
+        end
+        if summary.previous then
+            table.insert(lines, T(_("The previous notes folder was left as is: %1"), summary.previous))
+        end
+        return table.concat(lines, "\n")
+    end
+
+    local function block(done)
+        local label = done.repository.repository
+        local text
+        if done.error then
+            text = label .. "\n" .. T(_("Synchronization failed: %1"), done.error)
+        elseif unchanged(done.summary) then
+            text = T(_("%1: no changes"), label)
+        else
+            text = label .. "\n" .. summaryLines(done.summary, done.repository)
+        end
+        return text
+    end
+
+    function texts.stop(stop, summary, repository)
+        local describe = STOPS[stop.kind]
+        local text = T(_("Synchronization stopped: %1"), stop.kind)
+        if type(describe) == "function" then
+            text = describe(stop, summary, repository or {})
+        elseif describe then
+            text = describe
+        end
+        return text
+    end
+
+    function texts.run(result)
+        local blocks = {}
+        for _, done in ipairs(result.results) do
+            table.insert(blocks, block(done))
+        end
+        local ending = {}
+        if result.stop then
+            table.insert(ending, texts.stop(result.stop, {}))
+        end
+        if #result.left > 0 then
+            table.insert(ending, T(_("Not synchronized: %1"), names(result.left)))
+        end
+        if #ending > 0 then
+            table.insert(blocks, table.concat(ending, "\n"))
+        end
+        return table.concat(blocks, "\n\n")
+    end
+
+    return texts
+end
+
+return Summary

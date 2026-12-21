@@ -149,6 +149,7 @@ local function newFs()
     end
 
     fs.notes = "/notes"
+    fs.folders = { "work", "obsidian" }
     fs.files["/plugin/gitnotes/prepare.lua"] = "return {}"
     fs.files["/plugin/gitnotes/vault.lua"] = "return {}"
     return fs
@@ -176,6 +177,9 @@ local function newReader(fs, options)
         notesDir = function()
             return fs.notes
         end,
+        folders = function()
+            return fs.folders
+        end,
         cacheDir = "/data/cache/gitnotes",
         modules = "/plugin/gitnotes",
     }
@@ -197,47 +201,100 @@ local function cacheFiles(fs)
 end
 
 describe("reader:locate", function()
-    it("takes a markdown file in the notes folder in any letter case and gives its path from the folder", function()
+    it("takes a markdown file of any entry in any letter case and gives its folder and its path there", function()
         local fs = newFs()
-        fs.files["/notes/Work/Plan.md"] = "# Plan"
-        fs.files["/notes/README.MD"] = "# Readme"
+        fs.files["/notes/work/Work/Plan.md"] = "# Plan"
+        fs.files["/notes/obsidian/README.MD"] = "# Readme"
         local reader = newReader(fs)
 
         assert.are.same(
-            { file = "/notes/Work/Plan.md", notes = "/notes", relative = "Work/Plan.md" },
-            reader:locate("/notes/Work/Plan.md")
+            { file = "/notes/work/Work/Plan.md", notes = "/notes/work", relative = "Work/Plan.md", folder = "work" },
+            reader:locate("/notes/work/Work/Plan.md")
         )
-        assert.are.equal("README.MD", reader:locate("/notes/README.MD").relative)
+        assert.are.same({
+            file = "/notes/obsidian/README.MD",
+            notes = "/notes/obsidian",
+            relative = "README.MD",
+            folder = "obsidian",
+        }, reader:locate("/notes/obsidian/README.MD"))
+    end)
+
+    it("takes the folder of an entry written on the disk in another letter case", function()
+        local fs = newFs()
+        fs.files["/notes/Work/Plan.md"] = "# Plan"
+
+        assert.are.same(
+            { file = "/notes/Work/Plan.md", notes = "/notes/Work", relative = "Plan.md", folder = "work" },
+            newReader(fs):locate("/notes/Work/Plan.md")
+        )
+    end)
+
+    it("takes the folder of an entry written on the disk in another letter case beyond ASCII", function()
+        local fs = newFs()
+        fs.folders = { "éte" }
+        fs.files["/notes/Éte/Plan.md"] = "# Plan"
+        local reader = newReader(fs, {
+            lower = function(text)
+                return (text:lower():gsub("\195\137", "\195\169"))
+            end,
+        })
+
+        assert.are.same(
+            { file = "/notes/Éte/Plan.md", notes = "/notes/Éte", relative = "Plan.md", folder = "éte" },
+            reader:locate("/notes/Éte/Plan.md")
+        )
+    end)
+
+    it("takes no folder whose name is not UTF-8 even when its lowered prefix matches an entry", function()
+        local fs = newFs()
+        fs.files["/notes/work\255old/a.md"] = "# Old"
+        local reader = newReader(fs, {
+            lower = function(text)
+                return text:match("^[^\255]*"):lower()
+            end,
+        })
+
+        assert.is_nil(reader:locate("/notes/work\255old/a.md"))
     end)
 
     it("compares folders by their real paths", function()
         local fs = newFs()
-        fs.files["/mnt/sd/notes/Plan.md"] = "# Plan"
+        fs.files["/mnt/sd/notes/work/Plan.md"] = "# Plan"
         fs.aliases["/sdcard/notes"] = "/mnt/sd/notes"
-        fs.aliases["/sdcard/notes/Plan.md"] = "/mnt/sd/notes/Plan.md"
+        fs.aliases["/sdcard/notes/work/Plan.md"] = "/mnt/sd/notes/work/Plan.md"
         fs.notes = "/sdcard/notes"
 
-        assert.are.same(
-            { file = "/mnt/sd/notes/Plan.md", notes = "/mnt/sd/notes", relative = "Plan.md" },
-            newReader(fs):locate("/sdcard/notes/Plan.md")
-        )
+        local note = newReader(fs):locate("/sdcard/notes/work/Plan.md")
+
+        assert.are.same({ "/mnt/sd/notes/work/Plan.md", "/mnt/sd/notes/work", "Plan.md" }, {
+            note.file,
+            note.notes,
+            note.relative,
+        })
     end)
 
-    it("skips a folder that only starts with the name of the notes folder", function()
+    it("skips a folder that only starts with the name of the notes folder or of an entry", function()
+        local fs = newFs()
+        fs.files["/notes/work/Plan.md"] = "# Plan"
+        fs.files["/notes-old/work/x.md"] = "# Old"
+        fs.files["/notes/work-old/x.md"] = "# Old"
+        local reader = newReader(fs)
+
+        assert.is_nil(reader:locate("/notes-old/work/x.md"))
+        assert.is_nil(reader:locate("/notes/work-old/x.md"))
+    end)
+
+    it("skips markdown at the root of the notes folder, in a folder without an entry and outside", function()
         local fs = newFs()
         fs.files["/notes/Plan.md"] = "# Plan"
-        fs.files["/notes-old/x.md"] = "# Old"
-
-        assert.is_nil(newReader(fs):locate("/notes-old/x.md"))
-    end)
-
-    it("skips other file types in the folder and markdown outside it", function()
-        local fs = newFs()
-        fs.files["/notes/Report.pdf"] = "%PDF"
+        fs.files["/notes/old/Plan.md"] = "# Plan"
+        fs.files["/notes/work/Report.pdf"] = "%PDF"
         fs.files["/books/Plan.md"] = "# Plan"
         local reader = newReader(fs)
 
-        assert.is_nil(reader:locate("/notes/Report.pdf"))
+        assert.is_nil(reader:locate("/notes/Plan.md"))
+        assert.is_nil(reader:locate("/notes/old/Plan.md"))
+        assert.is_nil(reader:locate("/notes/work/Report.pdf"))
         assert.is_nil(reader:locate("/books/Plan.md"))
     end)
 
@@ -255,24 +312,27 @@ describe("reader:locate", function()
     it("skips the prepared copies even when the cache lies inside the notes folder", function()
         local fs = newFs()
         fs.notes = "/data"
-        fs.files["/data/cache/gitnotes/Plan.md"] = "# Plan"
-        fs.files["/data/Plan.md"] = "# Plan"
+        fs.folders = { "cache", "work" }
+        fs.files["/data/cache/gitnotes/work/Plan.md"] = "# Plan"
+        fs.files["/data/work/Plan.md"] = "# Plan"
         local reader = newReader(fs)
 
-        assert.is_nil(reader:locate("/data/cache/gitnotes/Plan.md"))
-        assert.are.equal("Plan.md", reader:locate("/data/Plan.md").relative)
+        assert.is_nil(reader:locate("/data/cache/gitnotes/work/Plan.md"))
+        assert.are.equal("Plan.md", reader:locate("/data/work/Plan.md").relative)
     end)
 
-    it("reads the notes folder from the settings on every call", function()
+    it("reads the notes folder and the entries from the settings on every call", function()
         local fs = newFs()
-        fs.files["/notes/Plan.md"] = "# Plan"
-        fs.files["/other/Plan.md"] = "# Plan"
+        fs.files["/notes/work/Plan.md"] = "# Plan"
+        fs.files["/other/work/Plan.md"] = "# Plan"
         local reader = newReader(fs)
 
-        assert.is_nil(reader:locate("/other/Plan.md"))
+        assert.is_nil(reader:locate("/other/work/Plan.md"))
         fs.notes = "/other"
-        assert.are.equal("/other", reader:locate("/other/Plan.md").notes)
-        assert.is_nil(reader:locate("/notes/Plan.md"))
+        assert.are.equal("/other/work", reader:locate("/other/work/Plan.md").notes)
+        assert.is_nil(reader:locate("/notes/work/Plan.md"))
+        fs.folders = { "obsidian" }
+        assert.is_nil(reader:locate("/other/work/Plan.md"))
     end)
 end)
 
@@ -321,9 +381,9 @@ end)
 
 local function vault()
     local fs = newFs()
-    fs.files["/notes/Work/Plan.md"] = "# Plan\n\nSee [[Idea]].\n\n![[diagram.png]]\n"
-    fs.files["/notes/Idea.md"] = "# Idea\n"
-    fs.files["/notes/img/diagram.png"] = "PNG"
+    fs.files["/notes/work/Work/Plan.md"] = "# Plan\n\nSee [[Idea]].\n\n![[diagram.png]]\n"
+    fs.files["/notes/work/Idea.md"] = "# Idea\n"
+    fs.files["/notes/work/img/diagram.png"] = "PNG"
     return fs
 end
 
@@ -335,13 +395,13 @@ describe("reader:open", function()
     it("gives the prepared copy under the cache folder with the same path, name and extension", function()
         local fs = vault()
 
-        assert.are.equal("/data/cache/gitnotes/Work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
-        local copy = fs.files["/data/cache/gitnotes/Work/Plan.md"]
+        assert.are.equal("/data/cache/gitnotes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
+        local copy = fs.files["/data/cache/gitnotes/work/Work/Plan.md"]
         assert.matches("^<!%-%- gitnotes %x+ %-%->\n", copy)
         assert.truthy(copy:find("[Idea](<../Idea.md>)", 1, true))
-        assert.truthy(copy:find('<img src="../../../../notes/img/diagram.png"/>', 1, true))
-        assert.are.equal("PNG", fs.files["/notes/img/diagram.png"])
-        assert.are.equal("# Plan\n\nSee [[Idea]].\n\n![[diagram.png]]\n", fs.files["/notes/Work/Plan.md"])
+        assert.truthy(copy:find('<img src="../../../../../notes/work/img/diagram.png"/>', 1, true))
+        assert.are.equal("PNG", fs.files["/notes/work/img/diagram.png"])
+        assert.are.equal("# Plan\n\nSee [[Idea]].\n\n![[diagram.png]]\n", fs.files["/notes/work/Work/Plan.md"])
     end)
 
     it("gives any other file back untouched and writes nothing", function()
@@ -351,12 +411,55 @@ describe("reader:open", function()
         assert.are.equal("/books/Plan.md", newReader(fs):open("/books/Plan.md"))
         assert.are.same({}, cacheFiles(fs))
     end)
+    it("takes the note of an entry while the folder of another entry is not created yet", function()
+        local fs = vault()
+        fs.folders = { "work", "obsidian", "notes" }
+
+        assert.are.equal("/data/cache/gitnotes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
+        assert.are.same({}, fs.warnings)
+    end)
+
+    it("links only to the files of the entry of the note", function()
+        local fs = newFs()
+        fs.files["/notes/work/Index.md"] = "See [[Idea]] and [[Plan]].\n"
+        fs.files["/notes/work/Plan.md"] = "# Plan\n"
+        fs.files["/notes/obsidian/Idea.md"] = "# Idea\n"
+        fs.files["/notes/obsidian/Index.md"] = "See [[Idea]] and [[Plan]].\n"
+        local reader = newReader(fs)
+
+        local work = fs.files[reader:open("/notes/work/Index.md")]
+        local obsidian = fs.files[reader:open("/notes/obsidian/Index.md")]
+
+        assert.truthy(work:find("[Plan](<Plan.md>)", 1, true))
+        assert.falsy(work:find("Idea.md", 1, true))
+        assert.truthy(obsidian:find("[Idea](<Idea.md>)", 1, true))
+        assert.falsy(obsidian:find("Plan.md", 1, true))
+    end)
+
+    it("keeps the copies of the same path in two entries apart", function()
+        local fs = newFs()
+        fs.files["/notes/work/Plan.md"] = "# Work plan\n"
+        fs.files["/notes/obsidian/Plan.md"] = "# Obsidian plan\n"
+        local reader = newReader(fs)
+
+        assert.are.equal("/data/cache/gitnotes/work/Plan.md", reader:open("/notes/work/Plan.md"))
+        assert.are.equal("/data/cache/gitnotes/obsidian/Plan.md", reader:open("/notes/obsidian/Plan.md"))
+        assert.truthy(fs.files["/data/cache/gitnotes/work/Plan.md"]:find("Work plan", 1, true))
+        assert.truthy(fs.files["/data/cache/gitnotes/obsidian/Plan.md"]:find("Obsidian plan", 1, true))
+    end)
+
+    it("puts the copy of a folder written in another letter case under the folder of its entry", function()
+        local fs = newFs()
+        fs.files["/notes/Work/Plan.md"] = "# Plan\n"
+
+        assert.are.equal("/data/cache/gitnotes/work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
+    end)
 end)
 
 describe("reader stamp", function()
     local function stampOf(fs, options)
-        newReader(fs, options):open(fs.note or "/notes/Work/Plan.md")
-        return firstLine(fs.files["/data/cache/gitnotes/Work/Plan.md"])
+        newReader(fs, options):open(fs.note or "/notes/work/Work/Plan.md")
+        return firstLine(fs.files["/data/cache/gitnotes/work/Work/Plan.md"])
     end
 
     it("changes with the plugin modules", function()
@@ -371,15 +474,15 @@ describe("reader stamp", function()
         local fs = vault()
         local reader = newReader(fs)
         fs.files["/plugin/gitnotes/prepare.lua"] = "return { fixed = true }"
-        reader:open("/notes/Work/Plan.md")
+        reader:open("/notes/work/Work/Plan.md")
 
-        assert.are.equal(stampOf(vault()), firstLine(fs.files["/data/cache/gitnotes/Work/Plan.md"]))
+        assert.are.equal(stampOf(vault()), firstLine(fs.files["/data/cache/gitnotes/work/Work/Plan.md"]))
     end)
 
     it("changes with the bytes of the note", function()
         local before = stampOf(vault())
         local fs = vault()
-        fs.files["/notes/Work/Plan.md"] = fs.files["/notes/Work/Plan.md"] .. " "
+        fs.files["/notes/work/Work/Plan.md"] = fs.files["/notes/work/Work/Plan.md"] .. " "
 
         assert.are_not.equal(before, stampOf(fs))
     end)
@@ -387,7 +490,7 @@ describe("reader stamp", function()
     it("changes with the list of files", function()
         local before = stampOf(vault())
         local fs = vault()
-        fs.files["/notes/Other.pdf"] = "%PDF"
+        fs.files["/notes/work/Other.pdf"] = "%PDF"
 
         assert.are_not.equal(before, stampOf(fs))
     end)
@@ -399,7 +502,7 @@ describe("reader stamp", function()
             fs.files[path:gsub("^/notes/", "/sd/gitnotes/")] = content
         end
         fs.notes = "/sd/gitnotes"
-        fs.note = "/sd/gitnotes/Work/Plan.md"
+        fs.note = "/sd/gitnotes/work/Work/Plan.md"
 
         assert.are_not.equal(before, stampOf(fs))
     end)
@@ -407,33 +510,33 @@ describe("reader stamp", function()
     it("keeps a copy with the same stamp and rebuilds an empty or foreign one", function()
         local fs = vault()
         local reader = newReader(fs)
-        reader:open("/notes/Work/Plan.md")
-        local stamp = firstLine(fs.files["/data/cache/gitnotes/Work/Plan.md"])
-        fs.files["/data/cache/gitnotes/Work/Plan.md"] = stamp .. "\nkept\n"
+        reader:open("/notes/work/Work/Plan.md")
+        local stamp = firstLine(fs.files["/data/cache/gitnotes/work/Work/Plan.md"])
+        fs.files["/data/cache/gitnotes/work/Work/Plan.md"] = stamp .. "\nkept\n"
 
-        reader:open("/notes/Work/Plan.md")
-        assert.are.equal(stamp .. "\nkept\n", fs.files["/data/cache/gitnotes/Work/Plan.md"])
+        reader:open("/notes/work/Work/Plan.md")
+        assert.are.equal(stamp .. "\nkept\n", fs.files["/data/cache/gitnotes/work/Work/Plan.md"])
 
-        fs.files["/data/cache/gitnotes/Work/Plan.md"] = ""
-        reader:open("/notes/Work/Plan.md")
-        assert.are.equal(stamp, firstLine(fs.files["/data/cache/gitnotes/Work/Plan.md"]))
+        fs.files["/data/cache/gitnotes/work/Work/Plan.md"] = ""
+        reader:open("/notes/work/Work/Plan.md")
+        assert.are.equal(stamp, firstLine(fs.files["/data/cache/gitnotes/work/Work/Plan.md"]))
 
-        fs.files["/data/cache/gitnotes/Work/Plan.md"] = "# Plan\nkept\n"
-        reader:open("/notes/Work/Plan.md")
-        assert.are.equal(stamp, firstLine(fs.files["/data/cache/gitnotes/Work/Plan.md"]))
+        fs.files["/data/cache/gitnotes/work/Work/Plan.md"] = "# Plan\nkept\n"
+        reader:open("/notes/work/Work/Plan.md")
+        assert.are.equal(stamp, firstLine(fs.files["/data/cache/gitnotes/work/Work/Plan.md"]))
     end)
 end)
 
 describe("reader copy", function()
     it("drops the UTF-8 byte order mark so the front matter is found", function()
         local plain, marked = vault(), vault()
-        plain.files["/notes/Work/Plan.md"] = "---\ntags: [work]\n---\n# Plan\n"
-        marked.files["/notes/Work/Plan.md"] = "\239\187\191---\ntags: [work]\n---\n# Plan\n"
-        newReader(plain):open("/notes/Work/Plan.md")
-        newReader(marked):open("/notes/Work/Plan.md")
+        plain.files["/notes/work/Work/Plan.md"] = "---\ntags: [work]\n---\n# Plan\n"
+        marked.files["/notes/work/Work/Plan.md"] = "\239\187\191---\ntags: [work]\n---\n# Plan\n"
+        newReader(plain):open("/notes/work/Work/Plan.md")
+        newReader(marked):open("/notes/work/Work/Plan.md")
 
         local function body(fs)
-            return fs.files["/data/cache/gitnotes/Work/Plan.md"]:match("^[^\n]*\n(.*)$")
+            return fs.files["/data/cache/gitnotes/work/Work/Plan.md"]:match("^[^\n]*\n(.*)$")
         end
         assert.are.equal(body(plain), body(marked))
         assert.falsy(body(marked):find("---", 1, true))
@@ -441,21 +544,21 @@ describe("reader copy", function()
 
     it("has the same bytes for any order of the folder listing", function()
         local first, second = vault(), vault()
-        first.files["/notes/Archive/Idea.md"] = "# Old idea\n"
-        second.files["/notes/Archive/Idea.md"] = "# Old idea\n"
+        first.files["/notes/work/Archive/Idea.md"] = "# Old idea\n"
+        second.files["/notes/work/Archive/Idea.md"] = "# Old idea\n"
         second.reversed = true
-        newReader(first):open("/notes/Work/Plan.md")
-        newReader(second):open("/notes/Work/Plan.md")
+        newReader(first):open("/notes/work/Work/Plan.md")
+        newReader(second):open("/notes/work/Work/Plan.md")
 
         assert.are.equal(
-            first.files["/data/cache/gitnotes/Work/Plan.md"],
-            second.files["/data/cache/gitnotes/Work/Plan.md"]
+            first.files["/data/cache/gitnotes/work/Work/Plan.md"],
+            second.files["/data/cache/gitnotes/work/Work/Plan.md"]
         )
     end)
 end)
 
 describe("reader write", function()
-    it("writes through a temporary file of its own in the cache folder and leaves none behind", function()
+    it("writes through a temporary file of its own in the cache folder of the entry and leaves none behind", function()
         local fs = vault()
         local renames = {}
         local rename = fs.rename
@@ -464,20 +567,20 @@ describe("reader write", function()
             return rename(from, to)
         end
 
-        newReader(fs):open("/notes/Work/Plan.md")
-        assert.are.same({ { "/data/cache/gitnotes/42.tmp", "/data/cache/gitnotes/Work/Plan.md" } }, renames)
-        assert.are.same({ "/data/cache/gitnotes/Work/Plan.md" }, cacheFiles(fs))
+        newReader(fs):open("/notes/work/Work/Plan.md")
+        assert.are.same({ { "/data/cache/gitnotes/work/42.tmp", "/data/cache/gitnotes/work/Work/Plan.md" } }, renames)
+        assert.are.same({ "/data/cache/gitnotes/work/Work/Plan.md" }, cacheFiles(fs))
     end)
 
     for _, failure in ipairs({ "open", "write", "close", "rename" }) do
         it("opens the note itself, keeps the old copy and no temporary file when " .. failure .. " fails", function()
             local fs = vault()
-            fs.files["/data/cache/gitnotes/Work/Plan.md"] = "old copy\n"
+            fs.files["/data/cache/gitnotes/work/Work/Plan.md"] = "old copy\n"
             fs.failures[failure] = true
 
-            assert.are.equal("/notes/Work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
-            assert.are.same({ "/data/cache/gitnotes/Work/Plan.md" }, cacheFiles(fs))
-            assert.are.equal("old copy\n", fs.files["/data/cache/gitnotes/Work/Plan.md"])
+            assert.are.equal("/notes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
+            assert.are.same({ "/data/cache/gitnotes/work/Work/Plan.md" }, cacheFiles(fs))
+            assert.are.equal("old copy\n", fs.files["/data/cache/gitnotes/work/Work/Plan.md"])
             assert.are.equal(1, #fs.warnings)
         end)
     end
@@ -486,7 +589,7 @@ describe("reader write", function()
         local fs = vault()
         fs.failures.close = true
 
-        assert.are.equal("/notes/Work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
+        assert.are.equal("/notes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
         assert.are.same({}, cacheFiles(fs))
     end)
 
@@ -494,11 +597,11 @@ describe("reader write", function()
         local fs = vault()
         local dir = fs.dir
         fs.dir = function(path)
-            assert(path ~= "/notes", "cannot open " .. path)
+            assert(path ~= "/notes/work", "cannot open " .. path)
             return dir(path)
         end
 
-        assert.are.equal("/notes/Work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
+        assert.are.equal("/notes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
         assert.are.equal(1, #fs.warnings)
     end)
 
@@ -506,7 +609,7 @@ describe("reader write", function()
         local fs = vault()
         fs.notes = {}
 
-        assert.are.equal("/notes/Work/Plan.md", newReader(fs):open("/notes/Work/Plan.md"))
+        assert.are.equal("/notes/work/Work/Plan.md", newReader(fs):open("/notes/work/Work/Plan.md"))
         assert.are.equal(1, #fs.warnings)
     end)
 
@@ -519,7 +622,7 @@ describe("reader write", function()
         end
         local reader = newReader(fs)
 
-        assert.are.equal("/notes/Work/Plan.md", reader:open("/notes/Work/Plan.md"))
+        assert.are.equal("/notes/work/Work/Plan.md", reader:open("/notes/work/Work/Plan.md"))
         assert.are.same({}, cacheFiles(fs))
         assert.are.equal(1, #fs.warnings)
         assert.truthy(fs.warnings[1]:find("cannot open /plugin/gitnotes", 1, true))
@@ -529,7 +632,7 @@ describe("reader write", function()
         local fs = vault()
         local reader = newReader(fs, { lower = error })
 
-        assert.are.equal("/notes/Work/Plan.md", reader:open("/notes/Work/Plan.md"))
+        assert.are.equal("/notes/work/Work/Plan.md", reader:open("/notes/work/Work/Plan.md"))
         assert.are.same({}, cacheFiles(fs))
         assert.are.equal(1, #fs.warnings)
     end)
@@ -607,7 +710,7 @@ describe("reader:styleNotes", function()
     it("adds the notes style to the style tweaks of a note", function()
         local fs = vault()
         local styletweak = tweak("p { color: black; }")
-        newReader(fs):styleNotes(styletweak, "/notes/Work/Plan.md", "td { border: 1px solid black; }")
+        newReader(fs):styleNotes(styletweak, "/notes/work/Work/Plan.md", "td { border: 1px solid black; }")
 
         assert.are.equal("p { color: black; }\ntd { border: 1px solid black; }", styletweak:getCssText())
     end)
@@ -615,16 +718,16 @@ describe("reader:styleNotes", function()
     it("gives only the notes style when the style tweaks are turned off", function()
         local fs = vault()
         local styletweak = tweak(nil)
-        newReader(fs):styleNotes(styletweak, "/notes/Work/Plan.md", "td { border: 1px solid black; }")
+        newReader(fs):styleNotes(styletweak, "/notes/work/Work/Plan.md", "td { border: 1px solid black; }")
 
         assert.are.equal("td { border: 1px solid black; }", styletweak:getCssText())
     end)
 
     it("leaves other documents alone", function()
         local fs = vault()
-        fs.files["/notes/Book.epub"] = "PK"
+        fs.files["/notes/work/Book.epub"] = "PK"
         local styletweak = tweak("p { color: black; }")
-        newReader(fs):styleNotes(styletweak, "/notes/Book.epub", "td { border: 1px solid black; }")
+        newReader(fs):styleNotes(styletweak, "/notes/work/Book.epub", "td { border: 1px solid black; }")
 
         assert.are.equal("p { color: black; }", styletweak:getCssText())
     end)
@@ -633,7 +736,7 @@ describe("reader:styleNotes", function()
         local fs = vault()
         fs.notes = {}
         local styletweak = tweak("p { color: black; }")
-        newReader(fs):styleNotes(styletweak, "/notes/Work/Plan.md", "td { border: 1px solid black; }")
+        newReader(fs):styleNotes(styletweak, "/notes/work/Work/Plan.md", "td { border: 1px solid black; }")
 
         assert.are.equal("p { color: black; }", styletweak:getCssText())
         assert.are.equal(1, #fs.warnings)

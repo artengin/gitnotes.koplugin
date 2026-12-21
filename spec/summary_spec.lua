@@ -1,0 +1,247 @@
+local Summary = require("gitnotes/summary")
+
+local texts = Summary.new("C")
+
+local function repository(name, folder, branch)
+    return {
+        repository = name,
+        branch = branch or "main",
+        notesDir = "/notes/" .. folder,
+        tokenPath = "/data/settings/gitnotes." .. folder .. ".token",
+    }
+end
+
+local WORK = repository("artengin/work", "work", "draft")
+local OBSIDIAN = repository("artengin/obsidian", "obsidian")
+
+local function changes(fields)
+    local result = { downloaded = 0, moved = 0, deleted = 0, skipped = {}, modified = {}, failed = {}, undeleted = {} }
+    for name, value in pairs(fields or {}) do
+        result[name] = value
+    end
+    return result
+end
+
+describe("summary stops", function()
+    it("name the token file of their own repository", function()
+        assert.are.equal(
+            "The token file is empty: /data/settings/gitnotes.obsidian.token",
+            texts.stop({ kind = "token", reason = "empty" }, {}, OBSIDIAN)
+        )
+        assert.are.equal(
+            "The token file has characters a GitHub token never has: /data/settings/gitnotes.work.token",
+            texts.stop({ kind = "token", reason = "invalid" }, {}, WORK)
+        )
+    end)
+
+    it("name the repository and the branch of their own repository when GitHub does not find them", function()
+        assert.are.equal(
+            "Repository artengin/work or its branch draft was not found on GitHub.",
+            texts.stop({ kind = "not_found" }, {}, WORK)
+        )
+        assert.are.equal(
+            "Repository artengin/obsidian or its branch main was not found on GitHub.\n"
+                .. "A private repository needs a token.",
+            texts.stop({ kind = "not_found", repository = "artengin/obsidian", branch = "main" }, { anonymous = true })
+        )
+    end)
+
+    it("name the folder of their own repository or the folder they were given", function()
+        assert.are.equal(
+            "Cannot create the notes folder: /notes/work",
+            texts.stop({ kind = "notes", reason = "create" }, {}, WORK)
+        )
+        assert.are.equal(
+            "The notes folder cannot hold the KOReader data folder: /mnt/ext1",
+            texts.stop({ kind = "notes", reason = "data", dir = "/mnt/ext1" }, {})
+        )
+    end)
+
+    it("fill the details of the stop into the text and name an unknown stop by its kind", function()
+        assert.are.equal(
+            "GitHub answered with code 502. Try again later.",
+            texts.stop({ kind = "http", status = 502 }, {}, WORK)
+        )
+        assert.are.equal("No network connection. Turn on Wi-Fi and try again.", texts.stop({ kind = "offline" }, {}))
+        assert.are.equal("Synchronization stopped: strange", texts.stop({ kind = "strange" }, {}, WORK))
+    end)
+end)
+
+describe("summary of a run", function()
+    it("gives a block under the name of every repository and one line to a repository without changes", function()
+        local text = texts.run({
+            results = {
+                {
+                    repository = WORK,
+                    summary = changes({
+                        downloaded = 2,
+                        deleted = 1,
+                        skipped = {
+                            { path = "a.py", reason = "extension" },
+                            { path = ".obsidian/x", reason = "hidden" },
+                        },
+                    }),
+                },
+                { repository = OBSIDIAN, summary = changes({ skipped = { { path = "b.py", reason = "extension" } } }) },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Downloaded: 2",
+                "Moved: 0",
+                "Deleted: 1",
+                "Skipped: 2 (file type: 1, hidden: 1)",
+                "",
+                "artengin/obsidian: no changes",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("puts the stop of a repository into its own block", function()
+        local text = texts.run({
+            results = {
+                { repository = WORK, summary = { stop = { kind = "not_found" }, anonymous = false } },
+                { repository = OBSIDIAN, summary = changes({ stop = { kind = "token", reason = "empty" } }) },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Repository artengin/work or its branch draft was not found on GitHub.",
+                "",
+                "artengin/obsidian",
+                "The token file is empty: /data/settings/gitnotes.obsidian.token",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("gives the exception of a repository in its block", function()
+        local text = texts.run({ results = { { repository = WORK, error = "tree exploded" } }, left = {} })
+
+        assert.are.equal("artengin/work\nSynchronization failed: tree exploded", text)
+    end)
+
+    it("shows the lists of a repository cut at five paths and the folder it left behind", function()
+        local text = texts.run({
+            results = {
+                {
+                    repository = WORK,
+                    summary = changes({
+                        modified = { "1.md", "2.md", "3.md", "4.md", "5.md", "6.md" },
+                        failed = { "a.png" },
+                        undeleted = { "b.md" },
+                        previous = "/notes",
+                    }),
+                },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "Changed on the reader, left as is: 6",
+                "1.md",
+                "2.md",
+                "3.md",
+                "4.md",
+                "5.md",
+                "…",
+                "Not downloaded: 1",
+                "a.png",
+                "Not deleted: 1",
+                "b.md",
+                "The previous notes folder was left as is: /notes",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("gives a whole block to a repository with only a list or only the folder it left behind", function()
+        local text = texts.run({
+            results = {
+                { repository = WORK, summary = changes({ previous = "/notes" }) },
+                { repository = OBSIDIAN, summary = changes({ failed = { "a.png" } }) },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "The previous notes folder was left as is: /notes",
+                "",
+                "artengin/obsidian",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "Not downloaded: 1",
+                "a.png",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("names the repositories that did not run after the stop of the run", function()
+        local text = texts.run({
+            stop = { kind = "cancelled" },
+            results = { { repository = WORK, summary = changes() } },
+            left = { OBSIDIAN, repository("artengin/notes", "notes") },
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work: no changes",
+                "",
+                "Synchronization was stopped.",
+                "Not synchronized: artengin/obsidian, artengin/notes",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("names every repository as not synchronized when the run stops before the first", function()
+        local text = texts.run({ stop = { kind = "offline" }, results = {}, left = { WORK, OBSIDIAN } })
+
+        assert.are.equal(
+            "No network connection. Turn on Wi-Fi and try again.\nNot synchronized: artengin/work, artengin/obsidian",
+            text
+        )
+    end)
+
+    it("names the repositories left after a stop inside a repository without a stop of the run", function()
+        local text = texts.run({
+            results = { { repository = WORK, summary = changes({ stop = { kind = "offline" } }) } },
+            left = { OBSIDIAN },
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "No network connection. Turn on Wi-Fi and try again.",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "",
+                "Not synchronized: artengin/obsidian",
+            }, "\n"),
+            text
+        )
+    end)
+end)
