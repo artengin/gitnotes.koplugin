@@ -119,6 +119,8 @@ Without a token, GitHub limits the number of requests per hour, and the limit is
 2. Tap **Synchronize all**. To synchronize one repository, tap **Synchronize** in its menu. At the end the plugin shows for every repository how many files were downloaded, moved, deleted and skipped.
 3. Tap **Open notes folder** and open a note like any book.
 
+<p align="center"><img src="docs/demo.gif" width="360" alt="Synchronizing two repositories, opening a note and following a link to another note"></p>
+
 ## What is synchronized
 
 - Notes: `md`.
