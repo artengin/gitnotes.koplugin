@@ -28,8 +28,8 @@
     <th width="50%"><p align="center">С Git Notes</p></th>
   </tr>
   <tr>
-    <td align="center"><img src="docs/before.png" width="360" alt="Заметка без плагина: разметка видна простым текстом"></td>
-    <td align="center"><img src="docs/after.png" width="360" alt="Та же заметка с Git Notes: картинка, выноска, ссылки и список задач"></td>
+    <td align="center"><img src="docs/before.ru.png" width="360" alt="Заметка без плагина: разметка видна простым текстом"></td>
+    <td align="center"><img src="docs/after.ru.png" width="360" alt="Та же заметка с Git Notes: картинка, выноска, ссылки и список задач"></td>
   </tr>
 </table>
 </div>
