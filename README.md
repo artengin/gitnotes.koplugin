@@ -64,7 +64,7 @@ KOReader opens `.md` files on its own, but it shows wikilinks, embeds, callouts,
 | What you get | Copying by hand | Git Notes |
 |---|:---:|:---:|
 | Updates over Wi-Fi, no cable | ✗ | ✓ |
-| Only changes are downloaded | ✗ | ✓ |
+| Only changed files are updated | ✗ | ✓ |
 | Wikilinks and links to headings | ✗ | ✓ |
 | Callouts, `==highlights==`, tasks, footnotes | ✗ | ✓ |
 | Images embedded with `![[…]]` | ✗ | ✓ |
@@ -91,9 +91,9 @@ To update the plugin, replace the `gitnotes.koplugin` folder with the new versio
 
 ## Setup
 
-In the KOReader menu, open the tools tab (the wrench and screwdriver icon) and choose **Git Notes**.
+Tap the top of the screen to open the KOReader menu, go to the tools tab (the wrench and screwdriver icon) and choose **Git Notes**. It may be on the second page of the tab.
 
-- **Add repository.** Enter the repository as `owner/name`, then confirm or change the name of its folder.
+- **Add repository.** Enter the repository as `owner/name`. This is the end of its address: for `github.com/your-name/notes` enter `your-name/notes`. Then confirm or change the name of its folder.
 - **Branch.** Every repository has its own menu in **Git Notes**. The branch there is already set to `main`. Change it only if the main branch of your repository has another name, such as `master`.
 
 A public repository needs nothing else.
@@ -139,3 +139,7 @@ Other files are skipped. So are hidden files and folders, whose names start with
 
 - The plugin talks only to GitHub and only reads: it cannot change the repository.
 - The token is stored on the device as plain text, and the storage of an e-reader is not encrypted. Anyone who connects the device over USB can read the token and the notes. So create the token with the restrictions described above.
+
+## Feedback
+
+Found a bug or have a suggestion? [Open an issue](https://github.com/artengin/gitnotes.koplugin/issues).
