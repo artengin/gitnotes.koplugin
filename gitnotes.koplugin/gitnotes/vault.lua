@@ -86,19 +86,13 @@ local function withSlash(dir)
 end
 
 local function fromFolder(key, dir)
-    if startsWith(key, "./../") then
+    if startsWith(key, "./") then
         key = key:sub(3)
     end
-    if startsWith(key, "./") then
-        key = withSlash(dir) .. key:sub(3)
-    else
-        while startsWith(key, "../") do
-            key = key:sub(4)
-            dir = dirname(dir)
-        end
-        key = withSlash(dir) .. key
+    while startsWith(key, "../") do
+        key, dir = key:sub(4), dirname(dir)
     end
-    return key, withSlash(dir)
+    return withSlash(dir) .. key, withSlash(dir)
 end
 
 local function pick(candidates, key, dir, rooted)

@@ -49,13 +49,6 @@ local function walk(reader, dir, prefix, result)
     return result
 end
 
-local function readAll(fs, path)
-    local file = assert(fs.open(path, "rb"))
-    local content = file:read("*a")
-    file:close()
-    return content
-end
-
 local function firstLine(fs, path)
     local line
     local file = fs.open(path, "rb")
@@ -84,7 +77,7 @@ local function moduleHash(reader)
     table.sort(names)
     local parts = {}
     for _, name in ipairs(names) do
-        table.insert(parts, name .. "\0" .. readAll(reader.fs, reader.modules .. "/" .. name))
+        table.insert(parts, name .. "\0" .. assert(reader.fs.readFile(reader.modules .. "/" .. name)))
     end
     return reader.sha1(table.concat(parts, "\0"))
 end
@@ -126,7 +119,7 @@ local function refreshed(reader, note, list)
     local files = list or reader:files(note.notes)
     local copy = reader.cacheDir .. "/" .. note.folder .. "/" .. note.relative
     local prefix = imagePrefix(copy, note.notes)
-    local source = readAll(reader.fs, note.file)
+    local source = assert(reader.fs.readFile(note.file))
     local line = stamp(reader, source, files, prefix)
     local result = { copy = copy, rebuilt = false }
     local err

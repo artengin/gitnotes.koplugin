@@ -1,3 +1,5 @@
+local firstMatch = require("gitnotes/text").firstMatch
+
 local Html = {}
 
 local function set(names)
@@ -33,29 +35,13 @@ local function unquoted(value)
     return value:match('^"(.*)"$') or value:match("^'(.*)'$") or value
 end
 
-local function attributeValue(text, start)
-    local result
-    for _, value in ipairs(VALUES) do
-        result = result or text:match(value, start)
-    end
-    return result
-end
-
-local function unfinished(text, position)
-    local result = false
-    for _, pattern in ipairs(UNFINISHED) do
-        result = result or text:find(pattern, position) ~= nil
-    end
-    return result
-end
-
 local function attributes(text, position)
     local result = {}
     local start = text:match("^%s+()[A-Za-z_:]", position)
     while start do
         local stop = text:match("^[A-Za-z_:][%w_.:%-]*()", start)
         local valueStart = text:match("^%s*=%s*()", stop)
-        local valueEnd = valueStart and attributeValue(text, valueStart)
+        local valueEnd = valueStart and firstMatch(VALUES, text, valueStart)
         local value = valueEnd and unquoted(text:sub(valueStart, valueEnd - 1))
         result[text:sub(start, stop - 1):lower()] = { from = valueStart, to = valueEnd and valueEnd - 1, value = value }
         position = valueEnd or stop
@@ -76,7 +62,7 @@ function Html.tag(text, at)
         result = { name = name:lower(), closing = slash == "/", closed = closed == "/", to = finish - 1 }
         result.attributes = found.attributes or {}
     end
-    return result, name ~= nil and not finish and unfinished(text, rest)
+    return result, name ~= nil and not finish and firstMatch(UNFINISHED, text, rest) ~= nil
 end
 
 function Html.autolinkEnd(text, at)
@@ -85,11 +71,7 @@ function Html.autolinkEnd(text, at)
 end
 
 function Html.isEntity(text, at)
-    local result = false
-    for _, entity in ipairs(ENTITIES) do
-        result = result or text:find(entity, at) ~= nil
-    end
-    return result
+    return firstMatch(ENTITIES, text, at) ~= nil
 end
 
 function Html.escaped(text)

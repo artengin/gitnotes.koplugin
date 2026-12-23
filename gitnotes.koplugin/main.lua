@@ -91,16 +91,6 @@ CreDocument.loadDocument = Reader.wrapLoad(CreDocument.loadDocument, function(fi
     return reader:open(file)
 end)
 
-local function readFile(path)
-    local content
-    local file = io.open(path, "rb")
-    if file then
-        content = file:read("*a")
-        file:close()
-    end
-    return content
-end
-
 local function showText(text)
     UIManager:show(InfoMessage:new({ text = text }))
 end
@@ -362,7 +352,7 @@ local GitNotes = WidgetContainer:extend({
 
 function GitNotes:init()
     local document = self.ui.document
-    local css = document and self.ui.styletweak and readFile(self.path .. "/notes.css")
+    local css = document and self.ui.styletweak and System.fs.readFile(self.path .. "/notes.css")
     if css then
         reader:styleNotes(self.ui.styletweak, document.file, css)
     end

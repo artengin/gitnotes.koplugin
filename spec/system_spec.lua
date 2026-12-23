@@ -42,6 +42,22 @@ describe("system fs", function()
         assert.are.same({ nil, "No space left on device" }, { ok, err })
     end)
 
+    it("reads a file as bytes and hands over the text or the error", function()
+        local asked = {}
+        package.loaded["util"].readFromFile = function(path, mode)
+            table.insert(asked, { path, mode })
+            local text, err = nil, "No such file or directory"
+            if path == "/notes/A.md" then
+                text, err = "text", nil
+            end
+            return text, err
+        end
+
+        assert.are.same({ "text" }, { fs.readFile("/notes/A.md") })
+        assert.are.same({ nil, "No such file or directory" }, { fs.readFile("/notes/B.md") })
+        assert.are.same({ { "/notes/A.md", "rb" }, { "/notes/B.md", "rb" } }, asked)
+    end)
+
     it("writes the whole text", function()
         local path = os.tmpname()
         local ok, err = fs.writeFile(path, "text")

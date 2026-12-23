@@ -1,47 +1,6 @@
 local lfs = require("lfs")
 local Config = require("gitnotes/config")
 
-local function tokenFile(content)
-    local path = os.tmpname()
-    local file = assert(io.open(path, "wb"))
-    file:write(content)
-    file:close()
-    return path
-end
-
-describe("config.readToken", function()
-    local path
-
-    after_each(function()
-        os.remove(path)
-    end)
-
-    it("reads the token without the trailing line break", function()
-        path = tokenFile("github_pat_11ABC_def0\n")
-
-        assert.are.same({ "github_pat_11ABC_def0" }, { Config.readToken(path) })
-    end)
-
-    it("reports a missing file", function()
-        path = os.tmpname()
-        os.remove(path)
-
-        assert.are.same({ nil, "missing" }, { Config.readToken(path) })
-    end)
-
-    it("reports a file with nothing but whitespace", function()
-        path = tokenFile(" \n")
-
-        assert.are.same({ nil, "empty" }, { Config.readToken(path) })
-    end)
-
-    it("reports characters that a GitHub token never has", function()
-        path = tokenFile("export TOKEN=github_pat_11ABC\n")
-
-        assert.are.same({ nil, "invalid" }, { Config.readToken(path) })
-    end)
-end)
-
 local function copied(value)
     local result = value
     if type(value) == "table" then
@@ -109,7 +68,18 @@ local function newWorld(data)
         end
     end
 
+    function w.read(path)
+        local content
+        local file = io.open(path, "rb")
+        if file then
+            content = file:read("*a")
+            file:close()
+        end
+        return content
+    end
+
     w.fs = {
+        readFile = w.read,
         writeFile = guarded("write", function(path, content)
             local file, err = io.open(path, "wb")
             local ok = file ~= nil
@@ -198,16 +168,6 @@ local function newWorld(data)
         local file = assert(io.open(path, "wb"))
         file:write(content)
         file:close()
-    end
-
-    function w.read(path)
-        local content
-        local file = io.open(path, "rb")
-        if file then
-            content = file:read("*a")
-            file:close()
-        end
-        return content
     end
 
     function w.list(dir)
@@ -464,6 +424,17 @@ describe("config token of an entry", function()
 
         assert.are.same({ "github_pat_11ABC_def0" }, { config:token("work") })
         assert.are.equal("github_pat_11ABC_def0", w.read(w.settingsDir .. "/gitnotes.work.token"))
+    end)
+
+    it("reads a token file that was written by hand", function()
+        local path = w.settingsDir .. "/gitnotes.work.token"
+
+        w.write(path, "github_pat_11ABC_def0\n")
+        assert.are.same({ "github_pat_11ABC_def0" }, { config:token("work") })
+        w.write(path, " \n")
+        assert.are.same({ nil, "empty" }, { config:token("work") })
+        w.write(path, "export TOKEN=github_pat_11ABC\n")
+        assert.are.same({ nil, "invalid" }, { config:token("work") })
     end)
 
     it("keeps the token of an entry away from the other entries", function()

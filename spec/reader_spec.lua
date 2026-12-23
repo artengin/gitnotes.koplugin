@@ -162,6 +162,10 @@ local function newReader(fs, options)
             dir = fs.dir,
             mode = fs.mode,
             open = fs.open,
+            readFile = function(path)
+                local file, err = fs.open(path, "rb")
+                return file and file:read("*a"), err
+            end,
             rename = fs.rename,
             remove = fs.remove,
             makePath = fs.makePath,
