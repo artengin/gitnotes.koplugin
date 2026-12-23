@@ -20,6 +20,16 @@ local function writeFile(path, data)
     return ok or nil, err
 end
 
+local function flush(path)
+    local file, err = io.open(path, "rb")
+    local ok = file ~= nil
+    if file then
+        ok, err = ffiUtil.fsyncOpenedFile(file)
+        file:close()
+    end
+    return ok or nil, err
+end
+
 return {
     fs = {
         realpath = ffiUtil.realpath,
@@ -36,6 +46,7 @@ return {
         size = function(path)
             return lfs.attributes(path, "size")
         end,
+        flush = flush,
         writeFile = writeFile,
     },
     metadata = {
