@@ -510,12 +510,22 @@ local function commentToken(line, at)
     return close and "", close and close + 2
 end
 
-local COMMENT_TOKENS = { ["\\"] = escapeToken, ["`"] = codeToken, ["%"] = commentToken }
+local function formulaToken(line, at)
+    local finish = formulaEnd(line, at)
+    return nil, finish and finish + 1
+end
+
+local COMMENT_TOKENS = {
+    ["\\"] = escapeToken,
+    ["`"] = codeToken,
+    ["%"] = commentToken,
+    ["$"] = formulaToken,
+}
 
 local function commentFree(line)
     local result = line
-    if line:find("%", 1, true) then
-        result = table.concat(scanned(line, 1, "[\\`%%]", COMMENT_TOKENS).parts)
+    if line:find("%%", 1, true) then
+        result = table.concat(scanned(line, 1, "[\\`%%$]", COMMENT_TOKENS).parts)
     end
     return result
 end
@@ -531,25 +541,6 @@ local function withoutBlockId(line)
         result = before:match("^(.*%S)") .. ending
     end
     return result
-end
-
-local function cleaned(lines, codes, front)
-    local kept, keptCodes, open = {}, {}, false
-    for index, line in ipairs(lines) do
-        local close = open and line:find("%%", 1, true)
-        local result = close and line:sub(close + 2) or not open and line
-        open = open and not close
-        if result and index > front and (close or not codes[index]) then
-            open = result:find("^ *%%%%[^%%\n]*\n?$") ~= nil
-            result = not open and withoutBlockId(commentFree(result))
-            result = result and (not close or result:find("%S")) and result
-        end
-        if result then
-            table.insert(kept, result)
-            table.insert(keptCodes, codes[index])
-        end
-    end
-    return kept, keptCodes
 end
 
 local function broken(line)
@@ -721,8 +712,8 @@ local function markdown(line, index, lines, opens, context)
     return result
 end
 
-local function mathEnd(lines, codes, index)
-    local rest = lines[index]:match("^[ \t>]*%$%$(.*)$")
+local function mathEnd(content, lines, codes, index)
+    local rest = content:match("^[ \t>]*%$%$(.*)$")
     local result
     if rest and rest:find("$$", 1, true) then
         result = rest:find("%$%$%s*$") and index
@@ -734,6 +725,109 @@ local function mathEnd(lines, codes, index)
         end
     end
     return result
+end
+
+local function isCommentStart(content)
+    return content:find("^ *%%%%[^%%\n]*\n?$") ~= nil
+end
+
+local function isCommentLazy(content, lines, codes, index, containers)
+    local above = Blocks.inside(lines[index - 1], containers)
+    return above:find("%S") and isLazy(content, codes[index])
+end
+
+local function isLeft(line, containers)
+    local _, count = Blocks.inside(line or "", containers)
+    return count < #containers
+end
+
+local function withoutText(head, isItem, isComment, line)
+    local _, ending = split(line)
+    local result
+    if isItem then
+        result = head .. "&nbsp;" .. ending
+    elseif head:find("%S") then
+        result = head:match("^(.*%S)") .. ending
+    elseif not isComment then
+        result = ending
+    end
+    return result
+end
+
+local function afterFormula(line)
+    local close = line:find("$$", 1, true)
+    return line:sub(1, close - 1) .. withoutBlockId(commentFree(line:sub(close)))
+end
+
+local function afterComment(line, content, close, state)
+    local rest = content:sub(close + 2)
+    state.comment = isCommentStart(rest)
+    local text = not state.comment and commentFree(rest) or ""
+    return text:find("%S") and withoutBlockId(line:sub(1, #line - #content) .. text)
+end
+
+local function commented(lines, index, content, state)
+    local line, close = lines[index], content:find("%%", 1, true)
+    local result
+    if close then
+        result = afterComment(line, content, close, state)
+    elseif not content:find("%S") then
+        result = isLeft(lines[index + 1], state.containers) and line
+    end
+    return result
+end
+
+local function shown(lines, codes, index, content, count, state)
+    local line = lines[index]
+    local containers = { unpack(state.containers, 1, count) }
+    local rest = Blocks.opened(content, containers)
+    local isItem = #containers > count and Blocks.isItem(containers[#containers])
+    rest = rest:sub(isItem and rest:match("^%[[ xX]%][ \t]+()") or 1)
+    local head = line:sub(1, #line - #rest)
+    state.containers = containers
+    state.formula = mathEnd(rest, lines, codes, index) or index
+    state.comment = isCommentStart(rest)
+    local result, text = line, commentFree(rest)
+    if state.comment or rest:find("%S") and not text:find("%S") then
+        result = withoutText(head, isItem, state.comment, line)
+    elseif state.formula == index then
+        result = withoutBlockId(head .. text)
+    end
+    return result
+end
+
+local function visible(lines, codes, index, state)
+    local line = lines[index]
+    local content, count = Blocks.inside(line, state.containers)
+    if state.comment and count < #state.containers then
+        state.comment = isCommentLazy(content, lines, codes, index, { unpack(state.containers, 1, count) })
+    end
+    local result
+    if state.comment then
+        result = commented(lines, index, content, state)
+    elseif index == state.formula then
+        result = afterFormula(line)
+    elseif codes[index] or index < state.formula then
+        result = line
+    else
+        result = shown(lines, codes, index, content, count, state)
+    end
+    return result
+end
+
+local function cleaned(lines, codes, front)
+    local kept, keptCodes, state = {}, {}, { containers = {}, formula = 0 }
+    for index, line in ipairs(lines) do
+        local result = line
+        if index > front then
+            result = visible(lines, codes, index, state)
+        end
+        if result then
+            table.insert(kept, result)
+            table.insert(keptCodes, codes[index])
+        end
+    end
+    return kept, keptCodes
 end
 
 local function mathBlock(lines, index, last)
@@ -788,7 +882,10 @@ function Prepare.note(text, from, vault, imagePrefix, lower)
             context.html = context.html ~= "blank" and context.html or nil
             context.comment = context.comment ~= "inline" and context.comment or nil
         end
-        local closing = not codes[index] and not context.html and not context.comment and mathEnd(lines, codes, index)
+        local closing = not codes[index]
+            and not context.html
+            and not context.comment
+            and mathEnd(line, lines, codes, index)
         if removed[index] then
             line = ""
         elseif closing then
