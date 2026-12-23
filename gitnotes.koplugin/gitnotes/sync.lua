@@ -1,3 +1,4 @@
+local Changes = require("gitnotes/changes")
 local GitHub = require("gitnotes/github")
 local Manifest = require("gitnotes/manifest")
 local Paths = require("gitnotes/paths")
@@ -48,6 +49,13 @@ local function blobSha(sync, path)
     return result
 end
 
+local function textSha(sync, text)
+    local append = sync.sha1()
+    append("blob " .. #text .. "\0")
+    append(text)
+    return append()
+end
+
 local function isEmpty(fs, path)
     return fs.size(path) == 0
 end
@@ -94,6 +102,7 @@ local function saved(sync, job)
             ok, err = fs.writeFile(sync.manifestPath, text)
         end
     end
+    job.text = ok and text or nil
     return not ok and { kind = "manifest", detail = err } or nil
 end
 
@@ -305,7 +314,7 @@ local function download(sync, job, entry, fetch)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
         record(current, entry.path, entry.sha)
-    elseif existing and known and existing ~= known and not isEmpty(fs, full) then
+    elseif existing and known and existing ~= known and not isEmpty(fs, full) and not job.replaced[entry.path] then
         table.insert(job.summary.modified, entry.path)
     else
         stop, missed = fetch(sync, job, entry, existing)
@@ -389,8 +398,8 @@ end
 
 local function prefersArchive(job, downloads)
     local count = #downloads
-    local isWorthIt = count >= ARCHIVE_FROM and job.weight - weight(downloads) <= count * REQUEST_WEIGHT
-    local isLimited = not job.commit and job.remaining ~= nil and count >= job.remaining
+    local isWorthIt = count >= ARCHIVE_FROM and job.remote.weight - weight(downloads) <= count * REQUEST_WEIGHT
+    local isLimited = not job.commit and job.remote.remaining ~= nil and count >= job.remote.remaining
     return count > 0 and (isWorthIt or isLimited)
 end
 
@@ -437,6 +446,210 @@ local function addLfs(summary, current)
     table.sort(summary.skipped, byPath)
 end
 
+local function fetch(sync, branch, token, summary)
+    local tree, err = sync.github:tree(sync.repository, branch, token)
+    local remote
+    if tree and tree.truncated then
+        err = { kind = "truncated" }
+    elseif tree then
+        local ok, chosen, skipped = pcall(Paths.select, tree.entries, sync.lower)
+        if not ok then
+            err = { kind = "response" }
+        else
+            summary.skipped = skipped
+            tree.selected, tree.weight = chosen, weight(tree.entries)
+            remote = tree
+        end
+    end
+    return remote, err
+end
+
+local function emptiness(remote)
+    return #remote.selected == 0 and { kind = "nothing" } or nil
+end
+
+local function unsent(job, path, reason, detail)
+    table.insert(job.summary.unsent, { path = path, reason = reason, detail = detail })
+end
+
+local function finished(sync, job, path)
+    local stop = saved(sync, job)
+    if not stop then
+        sync.mark(path, nil)
+    end
+    return stop
+end
+
+local function sendText(sync, job, path, change, known)
+    local text = sync.fs.readFile(job.notes .. "/" .. path)
+    local answer, err
+    if known.remote and job.current.files[path] ~= known.remote then
+        record(job.current, path, known.remote)
+        err = saved(sync, job)
+    end
+    if not text then
+        err = { kind = "refused" }
+    elseif not err then
+        local sha = textSha(sync, text)
+        sync.mark(path, { kind = change.kind, commit = change.commit, sent = sha })
+        answer, err = sync.github:put(sync.repository, sync.branch, path, text, known.remote, job.token)
+        if answer then
+            record(job.current, path, sha)
+        end
+    end
+    return answer, err
+end
+
+local function sendDeletion(sync, job, path, _change, known)
+    local answer, err = sync.github:delete(sync.repository, sync.branch, path, known.remote, job.token)
+    if answer then
+        forget(job.current, path)
+        removed(sync, job, path, false)
+    end
+    return answer, err
+end
+
+local function sending(send)
+    return function(sync, job, path, change, known)
+        local stop
+        if not job.token then
+            unsent(job, path, "token")
+        elseif job.denied then
+            unsent(job, path, "denied", job.denied)
+        else
+            job.sending = job.sending + 1
+            local answer, err
+            if sync.sending(job.sending, job.outgoing) then
+                answer, err = send(sync, job, path, change, known)
+            else
+                err = { kind = "cancelled" }
+            end
+            if answer then
+                job.tip = answer.commit or sync.branch
+                job.summary.sent = job.summary.sent + 1
+                stop = finished(sync, job, path)
+            elseif err.kind == "denied" or err.kind == "refused" then
+                job.denied = err.kind == "denied" and err.detail or nil
+                unsent(job, path, err.kind, err.detail)
+            else
+                stop = err
+            end
+        end
+        return stop
+    end
+end
+
+local REQUESTS = {
+    send = sending(sendText),
+    delete = sending(sendDeletion),
+}
+
+local ACTIONS = {
+    release = function(sync, _job, path)
+        sync.mark(path, nil)
+    end,
+    keep = function(sync, job, path)
+        table.insert(job.summary.kept, path)
+        sync.mark(path, nil)
+    end,
+    conflict = function(_sync, job, path)
+        unsent(job, path, "conflict")
+    end,
+    accept = function(sync, job, path, _change, known)
+        record(job.current, path, known.remote)
+        return finished(sync, job, path)
+    end,
+    replace = function(_sync, job, path)
+        job.replaced[path] = true
+    end,
+    remove = function(sync, job, path, _change, known)
+        local stop
+        if removed(sync, job, path, known.file ~= nil) then
+            forget(job.current, path)
+            job.summary.deleted = job.summary.deleted + 1
+            stop = finished(sync, job, path)
+        else
+            table.insert(job.summary.undeleted, path)
+        end
+        return stop
+    end,
+}
+
+local function knownOf(sync, job, path, shas, taken)
+    local fs, current = sync.fs, job.current
+    local full = job.notes .. "/" .. path
+    local present = fs.mode(full) == "file"
+    return {
+        base = not current.lfs[path] and current.files[path] or nil,
+        file = present and (blobSha(sync, full) or "") or nil,
+        empty = present and isEmpty(fs, full),
+        remote = shas[path],
+        twin = not shas[path] and taken[sync.lower(path)] == true,
+    }
+end
+
+local function decisions(sync, job, changes)
+    local shas, taken, list = {}, {}, {}
+    for _, entry in ipairs(job.remote.selected) do
+        shas[entry.path] = entry.sha
+    end
+    for _, entry in ipairs(job.remote.entries) do
+        taken[sync.lower(entry.path)] = true
+    end
+    for path, change in pairs(changes) do
+        local known = knownOf(sync, job, path, shas, taken)
+        table.insert(list, { path = path, change = change, known = known, action = Changes.decide(change, known) })
+    end
+    table.sort(list, byPath)
+    return list
+end
+
+local function deliver(sync, job)
+    local summary = job.summary
+    summary.sent, summary.unsent, summary.kept = 0, {}, {}
+    local list = decisions(sync, job, sync.changes())
+    job.sending, job.outgoing = 0, 0
+    for _, item in ipairs(list) do
+        if REQUESTS[item.action] then
+            job.outgoing = job.outgoing + 1
+        end
+    end
+    local stop
+    for _, item in ipairs(list) do
+        local act = REQUESTS[item.action] or ACTIONS[item.action]
+        stop = stop or act(sync, job, item.path, item.change, item.known)
+    end
+    if not stop and job.tip then
+        local remote, err = fetch(sync, job.tip, job.token, summary)
+        job.remote, stop = remote, err
+    end
+    return stop
+end
+
+local function holding(sync, job)
+    local held = {}
+    for path in pairs(sync.changes()) do
+        if not job.replaced[path] then
+            held[sync.lower(path)] = true
+        end
+    end
+    return function(path)
+        return held[sync.lower(path)] == true
+    end
+end
+
+local function complete(sync, job)
+    local current = job.current
+    for path in pairs(job.replaced) do
+        if current.lfs[path] or blobSha(sync, job.notes .. "/" .. path) == current.files[path] then
+            sync.mark(path, nil)
+        end
+    end
+    if job.remote.commit then
+        sync.synchronized(job.remote.commit)
+    end
+end
+
 local function adoptName(sync, job)
     local manifest = job.manifest
     if manifest and sync.lower(manifest.repo) == sync.lower(GitHub.repositoryName(sync.repository)) then
@@ -445,8 +658,34 @@ local function adoptName(sync, job)
     sync.repository = job.renamed
 end
 
-local function apply(sync, job, selected)
-    local fs, summary, manifest = sync.fs, job.summary, job.manifest
+local function receive(sync, job, manifest)
+    local fs, current = sync.fs, job.current
+    local plan = Plan.build(job.remote.selected, manifest, current, function(entry)
+        local full = job.notes .. "/" .. entry.path
+        return not job.replaced[entry.path]
+            and (current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full)))
+    end, holding(sync, job))
+    job.unchanged = plan.total == 0 and job.text or nil
+    local stop
+    if
+        plan.confirm
+        and not sync.confirm(
+            { repo = manifest.repo, branch = manifest.branch },
+            { repo = current.repo, branch = current.branch }
+        )
+    then
+        stop = { kind = "declined" }
+    else
+        cleanup(fs, job.notes, NOTES_TEMPORARY)
+        cleanup(fs, sync.cacheDir, CACHE_TEMPORARY)
+        stop = execute(sync, job, plan)
+        addLfs(job.summary, current)
+    end
+    return stop
+end
+
+local function apply(sync, job)
+    local summary, manifest = job.summary, job.manifest
     summary.downloaded, summary.moved, summary.deleted = 0, 0, 0
     summary.modified, summary.failed, summary.undeleted = {}, {}, {}
     if job.renamed then
@@ -468,25 +707,17 @@ local function apply(sync, job, selected)
     for path in pairs(current.files) do
         job.lowered[sync.lower(path)] = path
     end
-    local plan = Plan.build(selected, manifest, current, function(entry)
-        local full = job.notes .. "/" .. entry.path
-        return current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full))
-    end)
-    job.unchanged = plan.total == 0 and job.text or nil
     local stop
-    if
-        plan.confirm
-        and not sync.confirm(
-            { repo = manifest.repo, branch = manifest.branch },
-            { repo = current.repo, branch = current.branch }
-        )
-    then
-        stop = { kind = "declined" }
-    else
-        cleanup(fs, job.notes, NOTES_TEMPORARY)
-        cleanup(fs, sync.cacheDir, CACHE_TEMPORARY)
-        stop = execute(sync, job, plan)
-        addLfs(summary, current)
+    job.replaced = {}
+    if next(sync.changes()) and not Plan.isAnotherSource(manifest, current) then
+        stop = deliver(sync, job)
+    end
+    stop = stop or emptiness(job.remote)
+    if not stop then
+        stop = receive(sync, job, manifest)
+    end
+    if not stop then
+        complete(sync, job)
     end
     return stop
 end
@@ -502,31 +733,6 @@ local function preflight(sync)
         err = { kind = "offline" }
     end
     return token, err
-end
-
-local function fetch(sync, token, summary)
-    local tree, err = sync.github:tree(sync.repository, sync.branch, token)
-    local selected, limits
-    if tree and tree.truncated then
-        err = { kind = "truncated" }
-    elseif tree then
-        local ok, chosen, skipped = pcall(Paths.select, tree.entries, sync.lower)
-        if not ok then
-            err = { kind = "response" }
-        else
-            selected, summary.skipped = chosen, skipped
-            limits = {
-                remaining = tree.remaining,
-                weight = weight(tree.entries),
-                commit = tree.commit,
-                renamed = tree.renamed,
-            }
-            if #chosen == 0 then
-                err = { kind = "nothing" }
-            end
-        end
-    end
-    return selected, err, limits
 end
 
 function Sync.new(options)
@@ -547,12 +753,31 @@ function Sync.notesFolder(fs, dir, dataDir)
     return real, err
 end
 
+local function addStopped(sync, summary)
+    local named, list = {}, summary.unsent or {}
+    for _, item in ipairs(list) do
+        named[item.path] = true
+    end
+    for path, change in pairs(sync.changes()) do
+        if change.kind ~= "restore" and not named[path] then
+            table.insert(list, { path = path, reason = "stopped" })
+        end
+    end
+    table.sort(list, byPath)
+    if #list > 0 then
+        summary.unsent = list
+    end
+end
+
 function Sync:run()
     local token, stop = preflight(self)
     local summary = { anonymous = token == nil }
-    local selected, notes, limits, manifest, text
+    local remote, notes, manifest, text
     if not stop then
-        selected, stop, limits = fetch(self, token, summary)
+        remote, stop = fetch(self, self.branch, token, summary)
+    end
+    if not stop and not next(self.changes()) then
+        stop = emptiness(remote)
     end
     if not stop then
         notes, stop = Sync.notesFolder(self.fs, self.notesDir, self.dataDir)
@@ -565,16 +790,16 @@ function Sync:run()
             token = token,
             notes = notes,
             summary = summary,
-            remaining = limits.remaining,
-            weight = limits.weight,
-            commit = not token and limits.commit or nil,
+            remote = remote,
+            commit = not token and remote.commit or nil,
             misses = 0,
-            renamed = limits.renamed,
+            renamed = remote.renamed,
             manifest = manifest,
             text = text,
-        }, selected)
+        })
     end
     summary.stop = stop
+    addStopped(self, summary)
     return summary
 end
 

@@ -43,6 +43,7 @@ local REFUSALS = {
     entry = _("This repository is no longer in the list."),
     taken = _("A folder with this name already exists. Choose another name."),
     unsafe = _("This name cannot be used for a folder. Choose another name."),
+    unsent = _("Send or cancel the changes first."),
 }
 local TOKEN_REFUSALS = {
     empty = _("Enter the token."),
@@ -123,7 +124,16 @@ local function repositoryOf(entry)
             return config:token(folder)
         end,
         renamed = function(name)
-            return config:setRepository(folder, name)
+            return config:adoptName(folder, name)
+        end,
+        changes = function()
+            return config:changes(folder)
+        end,
+        mark = function(path, change)
+            config:mark(folder, path, change)
+        end,
+        synchronized = function(commit)
+            config:setCommit(folder, commit)
         end,
     }
 end
@@ -156,6 +166,9 @@ local function synchronize(entries)
         end,
         progress = function(n, m)
             return Trapper:info(current .. "\n" .. T(_("Synchronizing: %1 of %2"), n, m))
+        end,
+        sending = function(n, m)
+            return Trapper:info(current .. "\n" .. T(_("Sending changes: %1 of %2"), n, m))
         end,
         downloading = function(megabytes)
             Trapper:info(current .. "\n" .. T(_("Downloading the archive: %1 MB"), megabytes), true, true)
@@ -322,9 +335,14 @@ local function chooseNotesDir(touchmenu)
         path = ffiUtil.realpath(config:notesDir()) or ffiUtil.realpath(data_dir),
         onConfirm = function(path)
             local real, err = Sync.notesFolder(System.fs, path, data_dir)
+            local ok, reason
             if real then
-                config:setNotesDir(path)
+                ok, reason = config:setNotesDir(path)
+            end
+            if ok then
                 touchmenu:updateItems()
+            elseif real then
+                showText(REFUSALS[reason])
             else
                 err.dir = path
                 showText(texts.stop(err, {}))

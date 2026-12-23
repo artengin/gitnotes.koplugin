@@ -271,4 +271,141 @@ describe("summary of a run", function()
             text
         )
     end)
+
+    it("counts what was sent to GitHub even when nothing was downloaded", function()
+        local text = texts.run({
+            results = { { repository = WORK, summary = changes({ sent = 2, unsent = {}, kept = {} }) } },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({ "artengin/work", "Sent to GitHub: 2", "Downloaded: 0", "Moved: 0", "Deleted: 0" }, "\n"),
+            text
+        )
+    end)
+
+    it("keeps one line for a repository whose changes led to nothing", function()
+        local text = texts.run({
+            results = { { repository = WORK, summary = changes({ sent = 0, unsent = {}, kept = {} }) } },
+            left = {},
+        })
+
+        assert.are.equal("artengin/work: no changes", text)
+    end)
+
+    it("groups the notes that were not sent by the reason", function()
+        local text = texts.run({
+            results = {
+                {
+                    repository = WORK,
+                    summary = changes({
+                        sent = 0,
+                        unsent = {
+                            { path = "1.md", reason = "conflict" },
+                            { path = "2.md", reason = "refused", detail = "2.md does not match" },
+                            { path = "3.md", reason = "conflict" },
+                            { path = "4.md", reason = "denied", detail = "No access" },
+                            { path = "5.md", reason = "denied", detail = "No access" },
+                        },
+                        kept = { "6.md" },
+                    }),
+                },
+                {
+                    repository = OBSIDIAN,
+                    summary = changes({ sent = 0, unsent = { { path = "7.md", reason = "token" } }, kept = {} }),
+                },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "Changed both here and on GitHub, not sent: 2",
+                "1.md",
+                "3.md",
+                "Not sent, the token needs the Contents: Read and write permission: 2",
+                "4.md",
+                "5.md",
+                "GitHub answered: No access",
+                "Not sent, will be sent next time: 1",
+                "2.md",
+                "GitHub answered: 2.md does not match",
+                "Not deleted on GitHub, it was changed there: 1",
+                "6.md",
+                "",
+                "artengin/obsidian",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "Not sent, set a token with the Contents: Read and write permission: 1",
+                "7.md",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("shows every answer of GitHub once and on one line", function()
+        local text = texts.run({
+            results = {
+                {
+                    repository = WORK,
+                    summary = changes({
+                        unsent = {
+                            { path = "1.md", reason = "refused", detail = "Rule violations found\n\n- Use a request" },
+                            { path = "2.md", reason = "refused", detail = "HTTP 502" },
+                            { path = "3.md", reason = "refused", detail = "HTTP 502" },
+                            { path = "4.md", reason = "refused" },
+                        },
+                    }),
+                },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+                "Not sent, will be sent next time: 4",
+                "1.md",
+                "2.md",
+                "3.md",
+                "4.md",
+                "GitHub answered: Rule violations found - Use a request",
+                "GitHub answered: HTTP 502",
+            }, "\n"),
+            text
+        )
+    end)
+
+    it("names the changes left on the reader after a stop", function()
+        local left = { { path = "New.md", reason = "stopped" } }
+        local text = texts.run({
+            results = {
+                { repository = WORK, summary = { anonymous = false, stop = { kind = "empty" }, unsent = left } },
+                { repository = OBSIDIAN, summary = { anonymous = false, stop = { kind = "empty" } } },
+            },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "The repository is empty.",
+                "Add any file to it on GitHub, then notes from the reader can be sent.",
+                "Changes not synchronized yet: 1",
+                "New.md",
+                "",
+                "artengin/obsidian",
+                "The repository is empty.",
+            }, "\n"),
+            text
+        )
+    end)
 end)

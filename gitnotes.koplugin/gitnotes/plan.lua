@@ -8,8 +8,9 @@ local function repositoryKey(repository)
     return (GitHub.repositoryName(repository) or repository):lower()
 end
 
-local function isAnotherSource(manifest, source)
+function Plan.isAnotherSource(manifest, source)
     return manifest ~= nil
+        and next(manifest.files) ~= nil
         and (repositoryKey(manifest.repo) ~= repositoryKey(source.repo) or manifest.branch ~= source.branch)
 end
 
@@ -41,23 +42,23 @@ local function paired(files, gone, missing)
     return deletes, moves, downloads
 end
 
-function Plan.build(entries, manifest, source, exists)
+function Plan.build(entries, manifest, source, exists, held)
     local files = manifest and manifest.files or {}
     local gone, missing, listed = {}, {}, {}
     for _, entry in ipairs(entries) do
         listed[entry.path] = true
-        if files[entry.path] ~= entry.sha or not exists(entry) then
+        if (files[entry.path] ~= entry.sha or not exists(entry)) and not held(entry.path) then
             table.insert(missing, entry)
         end
     end
     for path in pairs(files) do
-        if not listed[path] then
+        if not listed[path] and not held(path) then
             table.insert(gone, path)
         end
     end
     table.sort(gone)
     table.sort(missing, byPath)
-    local plan = { total = #gone + #missing, confirm = isAnotherSource(manifest, source) and next(files) ~= nil }
+    local plan = { total = #gone + #missing, confirm = Plan.isAnotherSource(manifest, source) }
     plan.deletes, plan.moves, plan.downloads = paired(files, gone, missing)
     return plan
 end

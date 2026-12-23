@@ -20,6 +20,8 @@ local function unchanged(summary)
         and summary.downloaded == 0
         and summary.moved == 0
         and summary.deleted == 0
+        and (summary.sent or 0) == 0
+        and count(summary.unsent) + count(summary.kept) == 0
         and count(summary.modified) + count(summary.failed) + count(summary.undeleted) == 0
         and not summary.previous
         and not summary.renamed
@@ -49,6 +51,16 @@ function Summary.new(lang)
         { "link", _("symbolic link") },
         { "unsafe", _("unsafe path") },
     }
+
+    local UNSENT_REASONS = {
+        { "conflict", _("Changed both here and on GitHub, not sent: %1") },
+        { "token", _("Not sent, set a token with the Contents: Read and write permission: %1") },
+        { "denied", _("Not sent, the token needs the Contents: Read and write permission: %1") },
+        { "refused", _("Not sent, will be sent next time: %1") },
+        { "stopped", _("Changes not synchronized yet: %1") },
+    }
+
+    local GITHUB_ANSWER = _("GitHub answered: %1")
 
     local STOPS = {
         repository = _("Set the repository first, as owner/name."),
@@ -88,7 +100,13 @@ function Summary.new(lang)
             end
             return text
         end,
-        empty = _("The repository is empty."),
+        empty = function(_stop, summary)
+            local text = _("The repository is empty.")
+            if count(summary.unsent) > 0 then
+                text = text .. "\n" .. _("Add any file to it on GitHub, then notes from the reader can be sent.")
+            end
+            return text
+        end,
         moved = _("The repository has moved or was renamed. Check its name."),
         http = function(stop, summary)
             local text = T(_("GitHub answered with code %1. Try again later."), stop.status)
@@ -138,6 +156,28 @@ function Summary.new(lang)
         return T(_("Skipped: %1 (%2)"), #skipped, table.concat(parts, ", "))
     end
 
+    local function addUnsent(lines, unsent)
+        for _, reason in ipairs(UNSENT_REASONS) do
+            local paths, answers, shown = {}, {}, {}
+            for _, item in ipairs(unsent) do
+                if item.reason == reason[1] then
+                    table.insert(paths, item.path)
+                    local answer = item.detail and item.detail:gsub("%s+", " ")
+                    if answer and not shown[answer] then
+                        shown[answer] = true
+                        table.insert(answers, T(GITHUB_ANSWER, answer))
+                    end
+                end
+            end
+            if #paths > 0 then
+                table.insert(lines, pathList(reason[2], paths))
+            end
+            for index = 1, math.min(#answers, LIST_LIMIT) do
+                table.insert(lines, answers[index])
+            end
+        end
+    end
+
     local function summaryLines(summary, repository)
         local lines = {}
         if summary.stop then
@@ -146,6 +186,9 @@ function Summary.new(lang)
         if summary.renamed then
             table.insert(lines, T(_("The repository has a new name on GitHub: %1"), summary.renamed))
         end
+        if (summary.sent or 0) > 0 then
+            table.insert(lines, T(_("Sent to GitHub: %1"), summary.sent))
+        end
         if summary.downloaded then
             table.insert(lines, T(_("Downloaded: %1"), summary.downloaded))
             table.insert(lines, T(_("Moved: %1"), summary.moved))
@@ -153,6 +196,10 @@ function Summary.new(lang)
         end
         if count(summary.skipped) > 0 then
             table.insert(lines, skippedText(summary.skipped))
+        end
+        addUnsent(lines, summary.unsent or {})
+        if count(summary.kept) > 0 then
+            table.insert(lines, pathList(_("Not deleted on GitHub, it was changed there: %1"), summary.kept))
         end
         if count(summary.modified) > 0 then
             table.insert(lines, pathList(_("Changed on the reader, left as is: %1"), summary.modified))

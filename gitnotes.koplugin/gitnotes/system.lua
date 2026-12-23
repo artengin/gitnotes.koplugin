@@ -94,6 +94,12 @@ return {
         decode = function(text)
             return require("rapidjson").decode(text)
         end,
+        encode = function(value)
+            return require("rapidjson").encode(value)
+        end,
+        base64 = function(text)
+            return (require("mime").b64(text))
+        end,
         setTimeout = function(block, total)
             require("socketutil"):set_timeout(block, total)
         end,

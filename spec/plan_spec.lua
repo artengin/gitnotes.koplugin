@@ -23,20 +23,44 @@ local function expected(fields)
     return result
 end
 
+local function free()
+    return false
+end
+
+local function build(entries, current, source, exists, held)
+    return Plan.build(entries, current, source, exists, held or free)
+end
+
 describe("plan.build", function()
     it("downloads everything on the first sync without asking", function()
         local note, picture = entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb")
 
+        assert.are.same(expected({ downloads = { note, picture } }), build({ note, picture }, nil, SOURCE, present))
+    end)
+
+    it("neither downloads, moves nor deletes a held path", function()
+        local function held(path)
+            return path:lower() == "mine.md"
+        end
+
         assert.are.same(
-            expected({ downloads = { note, picture } }),
-            Plan.build({ note, picture }, nil, SOURCE, present)
+            expected({}),
+            build({ entry("mine.md", "bbbb") }, manifest({ ["Mine.md"] = "aaaa" }), SOURCE, present, held)
+        )
+        assert.are.same(
+            expected({ downloads = { entry("Other.md", "aaaa") } }),
+            build({ entry("Other.md", "aaaa") }, manifest({ ["Mine.md"] = "aaaa" }), SOURCE, present, held)
+        )
+        assert.are.same(
+            expected({ deletes = { "Other.md" } }),
+            build({ entry("Mine.md", "aaaa") }, manifest({ ["Other.md"] = "aaaa" }), SOURCE, present, held)
         )
     end)
 
     it("does nothing when every file has the same SHA and is on the disk", function()
         assert.are.same(
             expected({}),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb") },
                 manifest({ ["Note.md"] = "aaaa", ["img/diagram.png"] = "bbbb" }),
                 SOURCE,
@@ -48,7 +72,7 @@ describe("plan.build", function()
     it("downloads a new file and hands over the same entry", function()
         local note, added = entry("Note.md", "aaaa"), entry("New.md", "cccc")
 
-        local plan = Plan.build({ note, added }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present)
+        local plan = build({ note, added }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present)
 
         assert.are.same(expected({ downloads = { added } }), plan)
         assert.are.equal(added, plan.downloads[1])
@@ -59,7 +83,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ downloads = { note } }),
-            Plan.build({ note }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present)
+            build({ note }, manifest({ ["Note.md"] = "aaaa" }), SOURCE, present)
         )
     end)
 
@@ -71,19 +95,14 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ downloads = { note } }),
-            Plan.build(
-                { note, picture },
-                manifest({ ["Note.md"] = "aaaa", ["img/diagram.png"] = "bbbb" }),
-                SOURCE,
-                onDisk
-            )
+            build({ note, picture }, manifest({ ["Note.md"] = "aaaa", ["img/diagram.png"] = "bbbb" }), SOURCE, onDisk)
         )
     end)
 
     it("deletes a file that is gone from the repository", function()
         assert.are.same(
             expected({ deletes = { "Old.md" } }),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa") },
                 manifest({ ["Note.md"] = "aaaa", ["Old.md"] = "eeee" }),
                 SOURCE,
@@ -97,7 +116,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ moves = { { from = "note.md", entry = renamed } } }),
-            Plan.build({ renamed }, manifest({ ["note.md"] = "aaaa" }), SOURCE, present)
+            build({ renamed }, manifest({ ["note.md"] = "aaaa" }), SOURCE, present)
         )
     end)
 
@@ -109,7 +128,7 @@ describe("plan.build", function()
                 moves = { { from = "A.md", entry = first }, { from = "B.md", entry = second } },
                 downloads = { third },
             }),
-            Plan.build({ third, second, first }, manifest({ ["B.md"] = "aaaa", ["A.md"] = "aaaa" }), SOURCE, present)
+            build({ third, second, first }, manifest({ ["B.md"] = "aaaa", ["A.md"] = "aaaa" }), SOURCE, present)
         )
     end)
 
@@ -118,7 +137,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ deletes = { "../Note.md" }, downloads = { note } }),
-            Plan.build({ note }, manifest({ ["../Note.md"] = "aaaa" }), SOURCE, present)
+            build({ note }, manifest({ ["../Note.md"] = "aaaa" }), SOURCE, present)
         )
     end)
 
@@ -143,7 +162,7 @@ describe("plan.build", function()
                 },
                 downloads = { upper, lower, accented },
             }),
-            Plan.build(
+            build(
                 { accented, lower, upper },
                 manifest({
                     ["ω.png"] = "4444",
@@ -170,7 +189,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ deletes = { "Old.md" }, downloads = { added }, confirm = true }),
-            Plan.build({ note, added }, {
+            build({ note, added }, {
                 repo = "artengin/old",
                 branch = "main",
                 files = { ["Note.md"] = "aaaa", ["Old.md"] = "eeee" },
@@ -183,7 +202,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ downloads = { changed }, confirm = true }),
-            Plan.build(
+            build(
                 { note, changed },
                 { repo = SOURCE.repo, branch = "draft", files = { ["Note.md"] = "aaaa", ["Plan.md"] = "bbbb" } },
                 SOURCE,
@@ -195,7 +214,7 @@ describe("plan.build", function()
     it("asks first even when the other source has the very same files", function()
         assert.are.same(
             expected({ confirm = true }),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa") },
                 { repo = SOURCE.repo, branch = "draft", files = { ["Note.md"] = "aaaa" } },
                 SOURCE,
@@ -207,7 +226,7 @@ describe("plan.build", function()
     it("takes a name with the .git tail for the same repository", function()
         assert.are.same(
             expected({}),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa") },
                 { repo = "artengin/notes.git", branch = "main", files = { ["Note.md"] = "aaaa" } },
                 { repo = "Artengin/Notes", branch = "main" },
@@ -216,7 +235,7 @@ describe("plan.build", function()
         )
         assert.are.same(
             expected({}),
-            Plan.build({ entry("Note.md", "aaaa") }, manifest({ ["Note.md"] = "aaaa" }), {
+            build({ entry("Note.md", "aaaa") }, manifest({ ["Note.md"] = "aaaa" }), {
                 repo = "artengin/notes.git",
                 branch = "main",
             }, present)
@@ -226,7 +245,7 @@ describe("plan.build", function()
     it("compares the repository name without case, as GitHub does", function()
         assert.are.same(
             expected({}),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa") },
                 { repo = "Artengin/Notes", branch = "main", files = { ["Note.md"] = "aaaa" } },
                 SOURCE,
@@ -240,19 +259,14 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ confirm = true }),
-            Plan.build(
-                { note },
-                { repo = SOURCE.repo, branch = "Main", files = { ["Note.md"] = "aaaa" } },
-                SOURCE,
-                present
-            )
+            build({ note }, { repo = SOURCE.repo, branch = "Main", files = { ["Note.md"] = "aaaa" } }, SOURCE, present)
         )
     end)
 
     it("compares the repository name of the source without case too", function()
         assert.are.same(
             expected({}),
-            Plan.build(
+            build(
                 { entry("Note.md", "aaaa") },
                 manifest({ ["Note.md"] = "aaaa" }),
                 { repo = "Artengin/Notes", branch = "main" },
@@ -266,12 +280,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ confirm = true }),
-            Plan.build(
-                { note },
-                manifest({ ["Note.md"] = "aaaa" }),
-                { repo = "artengin/notes", branch = "Main" },
-                present
-            )
+            build({ note }, manifest({ ["Note.md"] = "aaaa" }), { repo = "artengin/notes", branch = "Main" }, present)
         )
     end)
 
@@ -280,7 +289,7 @@ describe("plan.build", function()
 
         assert.are.same(
             expected({ downloads = { note } }),
-            Plan.build({ note }, { repo = "artengin/old", branch = "main", files = {} }, SOURCE, present)
+            build({ note }, { repo = "artengin/old", branch = "main", files = {} }, SOURCE, present)
         )
     end)
 end)

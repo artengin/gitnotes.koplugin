@@ -10,8 +10,18 @@ local MAX_FOLDER = 255 - #"gitnotes." - #".manifest.bak"
 local Config = {}
 Config.__index = Config
 
+local function backUp(fs, file)
+    local ok, stored = pcall(dofile, file)
+    if ok and stored then
+        fs.rename(file, file .. ".old")
+    else
+        fs.remove(file)
+    end
+end
+
 local function saved(config, name, value)
     config.settings:saveSetting(name, value)
+    backUp(config.fs, config.settings.file)
     config.settings:flush()
 end
 
@@ -35,6 +45,10 @@ local function takenNames(config)
         end
     end
     return taken
+end
+
+local function hasChanges(config, folder)
+    return next(config:changes(folder)) ~= nil
 end
 
 function Config.new(options)
@@ -65,7 +79,11 @@ function Config:notesDir()
 end
 
 function Config:setNotesDir(dir)
-    saved(self, "notes_dir", dir)
+    local reason = dir ~= self:notesDir() and self:unsent() and "unsent" or nil
+    if not reason then
+        saved(self, "notes_dir", dir)
+    end
+    return not reason or nil, reason
 end
 
 function Config:entries()
@@ -138,7 +156,37 @@ function Config:add(repository, folder)
     return entry, reason
 end
 
-function Config:setRepository(folder, text)
+function Config:changes(folder)
+    local entry = self:entry(folder)
+    return entry and entry.changes or {}
+end
+
+function Config:mark(folder, path, change)
+    local entry = self:entry(folder)
+    if entry then
+        entry.changes = entry.changes or {}
+        entry.changes[path] = change
+        saved(self, "repositories", self:entries())
+    end
+end
+
+function Config:unsent()
+    local found = false
+    for _, folder in ipairs(self:folders()) do
+        found = found or hasChanges(self, folder)
+    end
+    return found
+end
+
+function Config:setCommit(folder, commit)
+    local entry = self:entry(folder)
+    if entry and entry.commit ~= commit then
+        entry.commit = commit
+        saved(self, "repositories", self:entries())
+    end
+end
+
+function Config:adoptName(folder, text)
     local entry = self:entry(folder)
     local name, reason
     if not entry then
@@ -153,16 +201,30 @@ function Config:setRepository(folder, text)
     return name ~= nil or nil, reason
 end
 
+function Config:setRepository(folder, text)
+    local entry = self:entry(folder)
+    local name = GitHub.repositoryName(text)
+    local ok, reason
+    if name and hasChanges(self, folder) and self.lower(name) ~= self.lower(entry.repository) then
+        reason = "unsent"
+    else
+        ok, reason = self:adoptName(folder, text)
+    end
+    return ok, reason
+end
+
 function Config:setBranch(folder, branch)
     local entry = self:entry(folder)
     local reason
-    if entry then
+    if not entry then
+        reason = "entry"
+    elseif hasChanges(self, folder) and branch ~= entry.branch then
+        reason = "unsent"
+    else
         entry.branch = branch
         saved(self, "repositories", self:entries())
-    else
-        reason = "entry"
     end
-    return entry ~= nil or nil, reason
+    return not reason or nil, reason
 end
 
 function Config:notesPath(folder)

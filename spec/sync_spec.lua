@@ -71,6 +71,8 @@ local function newWorld(setup)
         megabytes = {},
         confirms = {},
         renames = {},
+        changes = {},
+        sending = {},
         caseless = setup and setup.caseless,
         steps = 0,
         seconds = 0,
@@ -393,6 +395,49 @@ local function newWorld(setup)
         return (not err) or nil, err
     end
 
+    local function sent(path, sha, content)
+        local entries, current = {}, nil
+        for _, item in ipairs(w.github.result.entries) do
+            if item.path == path then
+                current = item.sha
+            else
+                table.insert(entries, item)
+            end
+        end
+        local err = w.github.refusals[path]
+        if not err and current ~= sha then
+            err = { kind = "refused", detail = path .. " does not match" }
+        end
+        local answer
+        if not err then
+            if content then
+                table.insert(entries, w.entry(path, content))
+            end
+            w.pushed = w.pushed + 1
+            w.tree(entries)
+            w.github.result.commit = hash("commit " .. w.pushed)
+            answer = { commit = w.github.result.commit }
+        end
+        if answer and w.lostAnswer then
+            answer, err = nil, { kind = "timeout" }
+        end
+        return answer, err
+    end
+
+    w.pushed = 0
+    w.github.refusals = {}
+    function w.github.put(_, repository, branch, path, text, sha, token)
+        table.insert(w.github.calls, { "put", repository, branch, path, text, sha or "new", token })
+        step("put " .. path)
+        return sent(path, sha, text)
+    end
+
+    function w.github.delete(_, repository, branch, path, sha, token)
+        table.insert(w.github.calls, { "delete", repository, branch, path, sha, token })
+        step("delete " .. path)
+        return sent(path, sha)
+    end
+
     w.closed = 0
     function w.unpacker()
         local reader = { at = 0 }
@@ -479,6 +524,21 @@ local function newWorld(setup)
                 table.insert(w.renames, name)
                 step("renamed " .. name)
                 return not w.renameRefused
+            end,
+            changes = function()
+                return w.changes
+            end,
+            mark = function(path, change)
+                step("mark " .. path .. " " .. (change and change.kind or "none"))
+                w.changes[path] = change
+            end,
+            synchronized = function(commit)
+                step("synchronized " .. commit)
+                w.commit = commit
+            end,
+            sending = function(n, m)
+                table.insert(w.sending, { n, m })
+                return w.cancelSendingAt ~= n
             end,
             repository = "artengin/notes",
             branch = "main",
@@ -1778,6 +1838,721 @@ describe("sync of a renamed repository", function()
         assert.are.equal("team/ideas", result.renamed)
         assert.are.same({ "team/ideas" }, w.renames)
         assert.are.equal("team/ideas", w.manifest().repo)
+    end)
+end)
+
+describe("sync of changes made on the reader", function()
+    local BASE = { commit = "c0" }
+
+    local function change(kind, fields)
+        local result = { kind = kind, commit = BASE.commit }
+        for name, value in pairs(fields or {}) do
+            result[name] = value
+        end
+        return result
+    end
+
+    local function worldWith(notes, setup)
+        local w = newWorld(setup)
+        local entries, files = {}, {}
+        for path, content in pairs(notes) do
+            table.insert(entries, w.entry(path, content))
+            files[path] = gitSha(content)
+            w.put(NOTES .. "/" .. path, content)
+        end
+        w.tree(entries)
+        w.github.result.commit = COMMIT
+        w.saveManifest(files)
+        w.token, w.reason = "TOKEN", nil
+        return w
+    end
+
+    local function edit(w, path, content, fields)
+        w.put(NOTES .. "/" .. path, content)
+        w.changes[path] = change("edited", fields)
+    end
+
+    local function erase(w, path, fields)
+        w.drop(NOTES .. "/" .. path)
+        w.changes[path] = change("deleted", fields)
+    end
+
+    local function push(w, notes)
+        local entries = {}
+        for path, content in pairs(notes) do
+            table.insert(entries, w.entry(path, content))
+        end
+        w.tree(entries)
+        w.github.result.commit = hash("theirs")
+    end
+
+    local function online(w)
+        local result = {}
+        for _, entry in ipairs(w.github.result.entries) do
+            result[entry.path] = w.github.blobs[entry.sha]
+        end
+        return result
+    end
+
+    local function names(w)
+        local result = {}
+        for _, call in ipairs(w.github.calls) do
+            table.insert(result, call[1])
+        end
+        return result
+    end
+
+    local function report(fields)
+        local result = summary({ anonymous = false, sent = 0, unsent = {}, kept = {} })
+        for name, value in pairs(fields or {}) do
+            result[name] = value
+        end
+        return result
+    end
+
+    it("sends an edited note over the version it was made from", function()
+        local w = worldWith({ ["Work/Plan.md"] = "v1", ["Other.md"] = "other" })
+        edit(w, "Work/Plan.md", "mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({
+            { "tree", "artengin/notes", "main", "TOKEN" },
+            { "put", "artengin/notes", "main", "Work/Plan.md", "mine", gitSha("v1"), "TOKEN" },
+            { "tree", "artengin/notes", hash("commit 1"), "TOKEN" },
+        }, w.github.calls)
+        assert.are.same({}, w.changes)
+        assert.are.equal("mine", w.read(NOTES .. "/Work/Plan.md"))
+        assert.are.equal(gitSha("mine"), w.manifest().files["Work/Plan.md"])
+        assert.are.equal(hash("commit 1"), w.commit)
+        assert.are.same({ { 1, 1 } }, w.sending)
+    end)
+
+    it("remembers the text before sending it and lets the change go after the manifest is saved", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine")
+        local marked
+        local put = w.github.put
+        w.github.put = function(...)
+            marked = w.changes["Plan.md"]
+            return put(...)
+        end
+
+        w.sync()
+
+        assert.are.same({ kind = "edited", commit = "c0", sent = gitSha("mine") }, marked)
+        assertOrder(w.events, "mark Plan.md edited", "put Plan.md", "write " .. MANIFEST, "mark Plan.md none")
+    end)
+
+    it("saves the manifest once when there is nothing to download after sending", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine")
+
+        w.sync()
+
+        local writes = 0
+        for _, event in ipairs(w.events) do
+            writes = writes + (event == "write " .. MANIFEST and 1 or 0)
+        end
+        assert.are.equal(1, writes)
+    end)
+
+    it("sends a new note and keeps it on the reader", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Work/New.md", "new")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.equal("new", w.github.calls[2][6])
+        assert.are.equal("new", w.read(NOTES .. "/Work/New.md"))
+        assert.are.equal(gitSha("new"), w.manifest().files["Work/New.md"])
+        assert.are.same({ ["Plan.md"] = "v1", ["Work/New.md"] = "new" }, online(w))
+    end)
+
+    it("sends the first note to a repository without a file to download", function()
+        local w = worldWith({ ["tool.py"] = "code" })
+        edit(w, "New.md", "new")
+
+        assert.are.equal(1, w.sync().sent)
+        assert.are.same({ ["tool.py"] = "code", ["New.md"] = "new" }, online(w))
+    end)
+
+    it("sends an edited note again when GitHub has it no more", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+        assert.are.same({ ["Plan.md"] = "mine", ["Other.md"] = "other" }, online(w))
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("downloads what others changed after it sent its own", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = "v1", ["Other.md"] = "theirs", ["Fresh.md"] = "fresh" })
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same(report({ sent = 1, downloaded = 2 }), w.sync())
+        assert.are.equal("theirs", w.read(NOTES .. "/Other.md"))
+        assert.are.equal("fresh", w.read(NOTES .. "/Fresh.md"))
+    end)
+
+    it("leaves a note changed on both sides alone and downloads the rest", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = "theirs", ["Other.md"] = "newer" })
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same(report({ unsent = { { path = "Plan.md", reason = "conflict" } }, downloaded = 1 }), w.sync())
+
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal(gitSha("v1"), w.manifest().files["Plan.md"])
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+        assert.are.same({ "tree", "blob" }, names(w))
+    end)
+
+    it("never replaces an unsent note even without a manifest", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        w.drop(MANIFEST)
+        push(w, { ["Plan.md"] = "theirs", ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine")
+
+        for _ = 1, 2 do
+            assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+            assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+            assert.is_nil(w.manifest().files["Plan.md"])
+            assert.are.equal("edited", w.changes["Plan.md"].kind)
+        end
+    end)
+
+    it("never replaces an unsent note under its name in another letter case", function()
+        local w = worldWith({ ["Other.md"] = "other" }, { caseless = true })
+        push(w, { ["plan.md"] = "theirs", ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same(report({ unsent = { { path = "Plan.md", reason = "conflict" } } }), w.sync())
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({ "tree" }, names(w))
+    end)
+
+    it("never moves an unsent note to a new path of the same text", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        push(w, { ["Moved.md"] = "v1" })
+        edit(w, "Plan.md", "mine", { kind = "edited" })
+        w.token, w.reason = nil, "missing"
+
+        assert.are.equal(1, w.sync().downloaded)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("v1", w.read(NOTES .. "/Moved.md"))
+    end)
+
+    it("lets go of a change that changed nothing", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Old.md"] = "old" })
+        w.changes["Plan.md"], w.changes["Old.md"] = change("edited"), change("deleted")
+
+        assert.are.same(report(), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.same({ "tree" }, names(w))
+        assert.are.equal("old", w.read(NOTES .. "/Old.md"))
+    end)
+
+    it("takes an empty or missing note from GitHub instead of sending it", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Gone.md"] = "gone" })
+        edit(w, "Plan.md", "")
+        w.drop(NOTES .. "/Gone.md")
+        w.changes["Gone.md"] = change("edited")
+
+        assert.are.same(report({ downloaded = 2 }), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.equal("v1", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("gone", w.read(NOTES .. "/Gone.md"))
+    end)
+
+    it("accepts the same text written on both sides", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        push(w, { ["Plan.md"] = "same" })
+        edit(w, "Plan.md", "same")
+
+        assert.are.same(report(), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.equal(gitSha("same"), w.manifest().files["Plan.md"])
+        assert.are.same({ "tree" }, names(w))
+    end)
+
+    it("deletes a note on GitHub", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        erase(w, "Plan.md")
+        w.put(CACHE .. "/Plan.md", "copy")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+        assert.is_nil(w.read(CACHE .. "/Plan.md"))
+        assert.are.same({ "delete", "artengin/notes", "main", "Plan.md", gitSha("v1"), "TOKEN" }, w.github.calls[2])
+        assert.are.same({ ["Other.md"] = "other" }, online(w))
+        assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+        assert.are.same({}, w.changes)
+        assert.is_nil(w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("downloads a deleted note again when GitHub has a newer version", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        push(w, { ["Plan.md"] = "theirs" })
+        erase(w, "Plan.md")
+
+        assert.are.same(report({ kept = { "Plan.md" }, downloaded = 1 }), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("deletes a note later when GitHub refused it", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        erase(w, "Plan.md")
+        w.github.refusals["Plan.md"] = { kind = "refused", detail = "Try later" }
+
+        assert.are.equal(1, #w.sync().unsent)
+        assert.are.equal(gitSha("v1"), w.manifest().files["Plan.md"])
+
+        w.github.refusals = {}
+        assert.are.equal(1, w.sync().sent)
+        assert.are.same({ ["Other.md"] = "other" }, online(w))
+    end)
+
+    it("saves the text accepted from GitHub before it stops at the next note", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
+        push(w, { ["A.md"] = "same", ["B.md"] = "b" })
+        edit(w, "A.md", "same")
+        edit(w, "B.md", "mine")
+        w.github.refusals["B.md"] = { kind = "network" }
+
+        assert.are.equal("network", w.sync().stop.kind)
+        assert.are.equal(gitSha("same"), w.manifest().files["A.md"])
+        assert.is_nil(w.changes["A.md"])
+    end)
+
+    it("forgets a note deleted on both sides", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        erase(w, "Plan.md")
+
+        w.put(CACHE .. "/Plan.md", "copy")
+
+        assert.are.same(report({ deleted = 1 }), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+        assert.is_nil(w.read(CACHE .. "/Plan.md"))
+    end)
+
+    it("has deleted the last note before it finds nothing to download", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        erase(w, "Plan.md")
+
+        assert.are.same(report({ sent = 1, stop = { kind = "nothing" } }), w.sync())
+        assert.are.same({}, w.changes)
+        assert.are.same({}, w.manifest().files)
+    end)
+
+    it("sends nothing without a token and downloads the rest", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Old.md"] = "old", ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = "v1", ["Old.md"] = "old", ["Other.md"] = "newer" })
+        edit(w, "Plan.md", "mine")
+        erase(w, "Old.md")
+        w.token, w.reason = nil, "missing"
+
+        assert.are.same(
+            report({
+                anonymous = true,
+                downloaded = 1,
+                unsent = { { path = "Old.md", reason = "token" }, { path = "Plan.md", reason = "token" } },
+            }),
+            w.sync()
+        )
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.is_nil(w.read(NOTES .. "/Old.md"))
+        assert.are.same({ ["Plan.md"] = change("edited"), ["Old.md"] = change("deleted") }, w.changes)
+        assert.are.same({}, w.sending)
+    end)
+
+    it("asks GitHub once when the token cannot write and still downloads", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b", ["Other.md"] = "other" })
+        push(w, { ["A.md"] = "a", ["B.md"] = "b", ["Other.md"] = "newer" })
+        edit(w, "A.md", "mine a")
+        edit(w, "B.md", "mine b")
+        w.github.refusals["A.md"] = { kind = "denied", detail = "No access" }
+
+        assert.are.same(
+            report({
+                downloaded = 1,
+                unsent = {
+                    { path = "A.md", reason = "denied", detail = "No access" },
+                    { path = "B.md", reason = "denied", detail = "No access" },
+                },
+            }),
+            w.sync()
+        )
+        assert.are.same({ "tree", "put", "blob" }, names(w))
+        assert.are.equal("mine a", w.read(NOTES .. "/A.md"))
+        assert.are.equal("edited", w.changes["A.md"].kind)
+        assert.are.equal("edited", w.changes["B.md"].kind)
+    end)
+
+    it("goes on after GitHub refused one note", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
+        edit(w, "A.md", "mine a")
+        edit(w, "B.md", "mine b")
+        w.github.refusals["A.md"] = { kind = "refused", detail = "Try later" }
+
+        assert.are.same(
+            report({ sent = 1, unsent = { { path = "A.md", reason = "refused", detail = "Try later" } } }),
+            w.sync()
+        )
+        assert.are.equal("mine a", w.read(NOTES .. "/A.md"))
+        assert.are.equal(gitSha("a"), w.manifest().files["A.md"])
+        assert.are.same({ ["A.md"] = change("edited", { sent = gitSha("mine a") }) }, w.changes)
+
+        w.github.refusals = {}
+        assert.are.equal(1, w.sync().sent)
+        assert.are.same({ ["A.md"] = "mine a", ["B.md"] = "mine b" }, online(w))
+    end)
+
+    it("stops at any other error and keeps what it has sent", function()
+        for _, kind in ipairs({ "auth", "network", "timeout", "rate_limit", "moved" }) do
+            local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b", ["C.md"] = "c", ["Other.md"] = "other" })
+            push(w, { ["A.md"] = "a", ["B.md"] = "b", ["C.md"] = "c", ["Other.md"] = "newer" })
+            for _, path in ipairs({ "A.md", "B.md", "C.md" }) do
+                edit(w, path, "mine " .. path)
+            end
+            w.github.refusals["B.md"] = { kind = kind }
+
+            assert.are.same(
+                report({
+                    sent = 1,
+                    stop = { kind = kind },
+                    unsent = { { path = "B.md", reason = "stopped" }, { path = "C.md", reason = "stopped" } },
+                }),
+                w.sync(),
+                kind
+            )
+            assert.are.same({ "tree", "put", "put" }, names(w), kind)
+            assert.are.equal(gitSha("mine A.md"), w.manifest().files["A.md"], kind)
+            assert.is_nil(w.changes["A.md"], kind)
+            assert.are.equal("edited", w.changes["B.md"].kind, kind)
+            assert.are.same(change("edited"), w.changes["C.md"], kind)
+            assert.is_nil(w.commit, kind)
+        end
+    end)
+
+    it("remembers the text GitHub took however many times the next one fails", function()
+        for _, kind in ipairs({ "timeout", "network", "refused" }) do
+            local w = worldWith({ ["Plan.md"] = "v1" })
+            edit(w, "Plan.md", "mine")
+            w.lostAnswer = true
+            w.sync()
+            w.lostAnswer = nil
+            w.put(NOTES .. "/Plan.md", "mine again")
+            w.github.refusals["Plan.md"] = { kind = kind }
+            w.sync()
+            w.github.refusals = {}
+
+            assert.are.same(report({ sent = 1 }), w.sync(), kind)
+            assert.are.same({ ["Plan.md"] = "mine again" }, online(w), kind)
+        end
+    end)
+
+    it("sends nothing until the text GitHub took is saved in the manifest", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine")
+        w.lostAnswer = true
+        w.sync()
+        w.lostAnswer, w.github.calls = nil, {}
+        w.put(NOTES .. "/Plan.md", "mine again")
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == MANIFEST
+        end)
+
+        assert.are.equal("manifest", w.sync().stop.kind)
+        assert.are.same({ "tree" }, names(w))
+        assert.are.equal(gitSha("mine"), w.changes["Plan.md"].sent)
+    end)
+
+    it("keeps the change when the manifest cannot be saved", function()
+        for _, deleted in ipairs({ false, true }) do
+            local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+            edit(w, "Plan.md", "mine")
+            if deleted then
+                erase(w, "Plan.md")
+            end
+            w.refuse("writeFile", "No space left on device", function(path)
+                return path == MANIFEST
+            end)
+
+            assert.are.equal("manifest", w.sync().stop.kind)
+            assert.is_not_nil(w.changes["Plan.md"])
+        end
+    end)
+
+    it("never replaces a Git LFS pointer with a note", function()
+        local w = worldWith({ ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = LFS_POINTER, ["Other.md"] = "other" })
+        w.sync()
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+        assert.are.equal(LFS_POINTER, online(w)["Plan.md"])
+    end)
+
+    it("lets go of a restored note that is a Git LFS pointer on GitHub", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        push(w, { ["Plan.md"] = LFS_POINTER })
+        edit(w, "Plan.md", "mine", { kind = "restore" })
+
+        w.sync()
+
+        assert.are.same({}, w.changes)
+    end)
+
+    it("does not send a note next to a skipped file with its name in another letter case", function()
+        local w = worldWith({ ["Other.md"] = "other" })
+        local link = w.entry("plan.md", "target")
+        link.mode = "120000"
+        w.tree({ link, w.entry("Other.md", "other") })
+        edit(w, "Plan.md", "mine")
+
+        assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+        assert.are.same({ "tree" }, names(w))
+    end)
+
+    it("keeps a note it cannot read for the next time", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine")
+        local open, readFile = w.fs.open, w.fs.readFile
+        w.fs.open = function(path, mode)
+            local handle
+            if path ~= NOTES .. "/Plan.md" then
+                handle = open(path, mode)
+            end
+            return handle
+        end
+        w.fs.readFile = function(path)
+            local text
+            if path ~= NOTES .. "/Plan.md" then
+                text = readFile(path)
+            end
+            return text
+        end
+
+        assert.are.same(report({ unsent = { { path = "Plan.md", reason = "refused" } } }), w.sync())
+        assert.are.equal("mine", w.files[NOTES .. "/Plan.md"])
+        assert.are.equal("edited", w.changes["Plan.md"].kind)
+    end)
+
+    it("names a restored note it cannot remove", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine", { kind = "restore" })
+        w.refuse("remove", "Permission denied", function(path)
+            return path == NOTES .. "/Plan.md"
+        end)
+
+        assert.are.same(report({ undeleted = { "Plan.md" } }), w.sync())
+        assert.are.equal("restore", w.changes["Plan.md"].kind)
+    end)
+
+    it("names the changes left on the reader when it stops before the first one", function()
+        for _, stop in ipairs({ { kind = "empty" }, { kind = "not_found" } }) do
+            local w = worldWith({ ["Plan.md"] = "v1", ["Back.md"] = "back" })
+            edit(w, "Plan.md", "mine")
+            edit(w, "Back.md", "mine", { kind = "restore" })
+            w.github.result, w.github.err = nil, stop
+
+            assert.are.same({
+                anonymous = false,
+                stop = stop,
+                unsent = { { path = "Plan.md", reason = "stopped" } },
+            }, w.sync())
+        end
+    end)
+
+    it("removes the folder of the last note deleted in it", function()
+        local w = worldWith({ ["Work/Old/Plan.md"] = "v1", ["Other.md"] = "other" })
+        erase(w, "Work/Old/Plan.md")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+        assert.is_nil(w.fs.mode(NOTES .. "/Work"))
+        assert.are.equal("directory", w.fs.mode(NOTES))
+    end)
+
+    it("stops sending on a tap", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
+        edit(w, "A.md", "mine a")
+        edit(w, "B.md", "mine b")
+        w.cancelSendingAt = 2
+
+        assert.are.same(
+            report({
+                sent = 1,
+                stop = { kind = "cancelled" },
+                unsent = { { path = "B.md", reason = "stopped" } },
+            }),
+            w.sync()
+        )
+        assert.are.same({ { 1, 2 }, { 2, 2 } }, w.sending)
+        assert.are.same({ ["A.md"] = "mine a", ["B.md"] = "b" }, online(w))
+    end)
+
+    it("replaces a restored note with the version of GitHub", function()
+        for _, theirs in ipairs({ "v1", "theirs" }) do
+            local w = worldWith({ ["Plan.md"] = "v1" })
+            push(w, { ["Plan.md"] = theirs })
+            edit(w, "Plan.md", "mine", { kind = "restore" })
+
+            assert.are.same(report({ downloaded = 1 }), w.sync(), theirs)
+            assert.are.equal(theirs, w.read(NOTES .. "/Plan.md"), theirs)
+            assert.are.same({}, w.changes, theirs)
+            assert.are.equal(gitSha(theirs), w.manifest().files["Plan.md"], theirs)
+        end
+    end)
+
+    it("keeps a restored note until its version is downloaded", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine", { kind = "restore" })
+        w.github.errors[gitSha("v1")] = { kind = "http", status = 502 }
+
+        assert.are.same({ "Plan.md" }, w.sync().failed)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("restore", w.changes["Plan.md"].kind)
+        assert.are.equal(gitSha("v1"), w.manifest().files["Plan.md"])
+
+        w.github.errors = {}
+        assert.are.equal(1, w.sync().downloaded)
+        assert.are.equal("v1", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+    end)
+
+    it("removes a restored note GitHub has no more", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine", { kind = "restore" })
+
+        assert.are.same(report({ deleted = 1 }), w.sync())
+        assert.is_nil(w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+        assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+    end)
+
+    it("sends nothing from the files of another repository", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        w.saveManifest({ ["Plan.md"] = gitSha("v1") }, { repo = "artengin/other" })
+        edit(w, "Plan.md", "mine")
+
+        local result = w.sync()
+
+        assert.is_nil(result.sent)
+        assert.are.same({ { path = "Plan.md", reason = "stopped" } }, result.unsent)
+        assert.are.same({ "tree" }, names(w))
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("edited", w.changes["Plan.md"].kind)
+    end)
+
+    it("sends under the new name of a renamed repository", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        w.github.result.renamed = "team/ideas"
+        edit(w, "Plan.md", "mine")
+
+        local result = w.sync()
+
+        assert.are.equal(1, result.sent)
+        assert.are.equal("team/ideas", result.renamed)
+        assert.are.equal("team/ideas", w.github.calls[2][2])
+        assert.are.equal("team/ideas", w.github.calls[3][2])
+        assert.are.same({}, w.confirms)
+    end)
+
+    it("asks for the branch when GitHub does not name the commit", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        edit(w, "Plan.md", "mine")
+        local put = w.github.put
+        w.github.put = function(...)
+            put(...)
+            return {}
+        end
+
+        assert.are.equal(1, w.sync().sent)
+        assert.are.equal("main", w.github.calls[3][3])
+    end)
+
+    it("remembers the commit only after a whole synchronization", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        push(w, { ["Plan.md"] = "v1", ["New.md"] = "new" })
+        w.cancelAt = 1
+        w.sync()
+        assert.is_nil(w.commit)
+
+        w.cancelAt = nil
+        w.sync()
+        assert.are.equal(hash("theirs"), w.commit)
+    end)
+
+    it("ends like an uninterrupted run whatever step the break hits", function()
+        local function scenario()
+            local w = worldWith({
+                ["Edited.md"] = "e1",
+                ["Deleted.md"] = "d1",
+                ["Both.md"] = "b1",
+                ["Restored.md"] = "r1",
+                ["Withdrawn.md"] = "w1",
+                ["Kept.md"] = "k1",
+                ["Twice.md"] = "t1",
+                ["Other.md"] = "other",
+            })
+            push(w, {
+                ["Edited.md"] = "e1",
+                ["Deleted.md"] = "d1",
+                ["Both.md"] = "theirs",
+                ["Restored.md"] = "r1",
+                ["Kept.md"] = "k2",
+                ["Twice.md"] = "same",
+                ["Other.md"] = "newer",
+            })
+            edit(w, "Edited.md", "mine")
+            edit(w, "New.md", "new")
+            edit(w, "Both.md", "ours")
+            edit(w, "Twice.md", "same")
+            edit(w, "Restored.md", "mine", { kind = "restore" })
+            edit(w, "Withdrawn.md", "mine", { kind = "restore" })
+            erase(w, "Deleted.md")
+            erase(w, "Kept.md")
+            return w
+        end
+
+        local whole = scenario()
+        local expected = whole.sync()
+        local final = snapshot(whole)
+        assert.are.equal(3, expected.sent)
+        assert.are.equal(3, expected.downloaded)
+        assert.are.same({ ["Both.md"] = change("edited") }, whole.changes)
+        assert.are.same({
+            ["Edited.md"] = "mine",
+            ["New.md"] = "new",
+            ["Both.md"] = "theirs",
+            ["Restored.md"] = "r1",
+            ["Kept.md"] = "k2",
+            ["Twice.md"] = "same",
+            ["Other.md"] = "newer",
+        }, online(whole))
+
+        local k, crashed = 1, true
+        while crashed do
+            local w = scenario()
+            w.crashAt = k
+            crashed = not pcall(w.sync)
+            w.crashAt = nil
+            w.losePower()
+            local again = w.sync()
+            assert.is_nil(again.stop, "break at step " .. k)
+            assert.are.same(final, snapshot(w), "break at step " .. k)
+            assert.are.same(whole.changes, w.changes, "break at step " .. k)
+            assert.are.same(online(whole), online(w), "break at step " .. k)
+            k = k + 1
+        end
+        assert.is_true(k > 40)
     end)
 end)
 
