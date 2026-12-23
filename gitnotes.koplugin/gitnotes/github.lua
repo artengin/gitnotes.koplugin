@@ -10,6 +10,8 @@ local USER_AGENT = "gitnotes"
 local TREE_TYPE = "application/vnd.github+json"
 local BLOB_TYPE = "application/vnd.github.raw+json"
 local CODELOAD = "https://codeload.github.com/"
+local RAW = "https://raw.githubusercontent.com/"
+local COMMIT = "^" .. ("%x"):rep(40) .. "$"
 
 local BLOCK_TIMEOUT = 15
 local TOTAL_TIMEOUT = -1
@@ -35,12 +37,10 @@ function GitHub.repositoryName(repository)
     return result
 end
 
-local function escaped(branch)
-    return (
-        branch:gsub("[^A-Za-z0-9._~/-]", function(char)
-            return string.format("%%%02X", char:byte())
-        end)
-    )
+local function escaped(path)
+    return (path:gsub("[^A-Za-z0-9._~/-]", function(char)
+        return string.format("%%%02X", char:byte())
+    end))
 end
 
 local function params(url, accept, token, sink)
@@ -122,7 +122,8 @@ end
 local function treeOf(data)
     local result, err
     if type(data) == "table" and type(data.tree) == "table" and type(data.truncated) == "boolean" then
-        result = { entries = data.tree, truncated = data.truncated }
+        local commit = type(data.sha) == "string" and data.sha:match(COMMIT) or nil
+        result = { entries = data.tree, truncated = data.truncated, commit = commit }
     else
         err = { kind = "response" }
     end
@@ -199,6 +200,18 @@ local function fetchBlob(github, repository, sha, token, path)
     return not err or nil, err
 end
 
+local function fetchRaw(github, repository, commit, path, temporary)
+    local name = GitHub.repositoryName(repository)
+    local err
+    if not name then
+        err = { kind = "repository" }
+    else
+        local url = RAW .. name .. "/" .. commit .. "/" .. escaped(path)
+        err = fetchFile(github, temporary, url, nil, nil, ignore, name)
+    end
+    return not err or nil, err
+end
+
 local function fetchArchive(github, repository, branch, token, path, received)
     local name, err = source(repository, branch)
     if not err then
@@ -234,6 +247,10 @@ end
 
 function GitHub:blob(repository, sha, token, path)
     return protected(fetchBlob, self, repository, sha, token, path)
+end
+
+function GitHub:raw(repository, commit, path, temporary)
+    return protected(fetchRaw, self, repository, commit, path, temporary)
 end
 
 function GitHub:archive(repository, branch, token, path, received)

@@ -593,6 +593,66 @@ describe("github.blob", function()
     end)
 end)
 
+describe("github.raw", function()
+    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
+    local PATH = "/notes/.gitnotes/1.tmp"
+
+    it("asks for the file of the commit by its encoded path and sends no token", function()
+        local github, state = harness({ { result = 1, code = 200, headers = {}, body = "text" } })
+
+        assert.is_true(github:raw("owner/notes.git", COMMIT, "Поездки/C# 100%&?+.md", PATH))
+
+        local request = state.params[1]
+        assert.are.equal(
+            "https://raw.githubusercontent.com/owner/notes/"
+                .. COMMIT
+                .. "/%D0%9F%D0%BE%D0%B5%D0%B7%D0%B4%D0%BA%D0%B8/C%23%20100%25%26%3F%2B.md",
+            request.url
+        )
+        assert.are.equal("peer", request.verify)
+        assert.is_false(request.redirect)
+        assert.is_nil(request.headers.authorization)
+        assert.is_nil(request.headers.accept)
+        assert.are.equal(PATH, state.files[1].path)
+        assert.are.same({ "text" }, state.files[1].written)
+        assert.are.equal(1, state.files[1].closed)
+    end)
+
+    it("reports a refusal, a network error and an error of the disk by their kinds", function()
+        local cases = {
+            { { { result = 1, code = 429, headers = {}, body = "" } }, "rate_limit" },
+            { { { result = 1, code = 404, headers = {}, body = "" } }, "not_found" },
+            { { { result = nil, code = "timeout" } }, "timeout" },
+            { { { result = 1, code = 200, headers = {}, body = "x" }, file = { writeError = "No space" } }, "file" },
+        }
+        for _, case in ipairs(cases) do
+            local ok, err = harness(case[1]):raw("owner/notes", COMMIT, "A.md", PATH)
+
+            assert.is_nil(ok, case[2])
+            assert.are.equal(case[2], err.kind)
+        end
+        assert.are.same({ kind = "repository" }, select(2, harness({}):raw("owner", COMMIT, "A.md", PATH)))
+        assert.are.same({ kind = "response" }, select(2, harness({}):raw("owner/notes", nil, "A.md", PATH)))
+    end)
+end)
+
+describe("github commit of a tree", function()
+    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+    it("gives the commit only when GitHub names it by a whole SHA", function()
+        for _, case in ipairs({ { COMMIT, COMMIT }, { "main" }, { COMMIT .. "0" }, { NULL }, { nil } }) do
+            local json = { sha = case[1], tree = {}, truncated = false }
+            local result = harness({ { result = 1, code = 200, headers = {}, body = "{}", json = json } }):tree(
+                "owner/notes",
+                "main",
+                nil
+            )
+
+            assert.are.equal(case[2], result.commit)
+        end
+    end)
+end)
+
 describe("github.archive", function()
     local PATH = "/notes/.gitnotes-archive.tmp"
     local CODELOAD = "https://codeload.github.com/owner/notes/legacy.tar.gz/refs/heads/main?token=PASSMARK"

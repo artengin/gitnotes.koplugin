@@ -12,6 +12,8 @@ Sync.__index = Sync
 local CHUNK = 65536
 local SAVE_EVERY = 20
 local ARCHIVE_FROM = 20
+local REQUEST_WEIGHT = 1048576
+local RAW_MISSES = 2
 local ARCHIVE_NAME = ".gitnotes-archive.tmp"
 local MEGABYTE = 1048576
 local LFS_SIZE = 1024
@@ -220,13 +222,34 @@ local function settled(sync, job, entry, existing, temporary)
     return placed
 end
 
+local function fromRaw(sync, job, entry, temporary)
+    local ok, err
+    if job.commit then
+        ok, err = sync.github:raw(sync.repository, job.commit, entry.path, temporary)
+        ok = ok and whole(sync, entry, temporary)
+        job.misses = ok and 0 or job.misses + 1
+        if job.misses == RAW_MISSES or err and err.kind == "rate_limit" then
+            job.commit = nil
+        end
+    end
+    return ok, err
+end
+
+local function fromApi(sync, job, entry, temporary)
+    local ok, err = sync.github:blob(sync.repository, entry.sha, job.token, temporary)
+    return ok and whole(sync, entry, temporary), err
+end
+
 local function fetched(sync, job, entry, existing)
     local temporary = temporaryOf(job, entry)
-    local ok, err = sync.github:blob(sync.repository, entry.sha, job.token, temporary)
+    local ok, err = fromRaw(sync, job, entry, temporary)
+    if not ok and not (err and err.kind == "file") then
+        ok, err = fromApi(sync, job, entry, temporary)
+    end
     local placed, stop = false, nil
-    if ok and whole(sync, entry, temporary) then
+    if ok then
         placed = settled(sync, job, entry, existing, temporary)
-    elseif ok or FILE_ERRORS[err.kind] then
+    elseif not err or FILE_ERRORS[err.kind] then
         table.insert(job.summary.failed, entry.path)
     else
         stop = err
@@ -372,6 +395,21 @@ local function unpacked(sync, job, wanted)
     return stop
 end
 
+local function weight(entries)
+    local result = 0
+    for _, entry in ipairs(entries) do
+        result = result + (tonumber(entry.size) or 0)
+    end
+    return result
+end
+
+local function prefersArchive(job, downloads)
+    local count = #downloads
+    local isWorthIt = count >= ARCHIVE_FROM and job.weight - weight(downloads) <= count * REQUEST_WEIGHT
+    local isLimited = not job.commit and job.remaining ~= nil and count >= job.remaining
+    return count > 0 and (isWorthIt or isLimited)
+end
+
 local function execute(sync, job, plan)
     local deletes, moves, downloads = paired(job, plan)
     job.total, job.done, job.fetched = #plan.actions, 0, 0
@@ -392,8 +430,7 @@ local function execute(sync, job, plan)
     for _, entry in ipairs(downloads) do
         wanted[entry.path] = entry
     end
-    local remaining = job.remaining
-    if not stop and #downloads > 0 and (#downloads >= ARCHIVE_FROM or remaining and #downloads >= remaining) then
+    if not stop and prefersArchive(job, downloads) then
         stop = unpacked(sync, job, wanted)
     end
     for _, entry in ipairs(downloads) do
@@ -469,7 +506,7 @@ end
 
 local function fetch(sync, token, summary)
     local tree, err = sync.github:tree(sync.repository, sync.branch, token)
-    local selected, remaining = nil, tree and tree.remaining
+    local selected, limits
     if tree and tree.truncated then
         err = { kind = "truncated" }
     elseif tree then
@@ -478,12 +515,13 @@ local function fetch(sync, token, summary)
             err = { kind = "response" }
         else
             selected, summary.skipped = chosen, skipped
+            limits = { remaining = tree.remaining, weight = weight(tree.entries), commit = tree.commit }
             if #chosen == 0 then
                 err = { kind = "nothing" }
             end
         end
     end
-    return selected, err, remaining
+    return selected, err, limits
 end
 
 function Sync.new(options)
@@ -507,15 +545,23 @@ end
 function Sync:run()
     local token, stop = preflight(self)
     local summary = { anonymous = token == nil }
-    local selected, notes, remaining
+    local selected, notes, limits
     if not stop then
-        selected, stop, remaining = fetch(self, token, summary)
+        selected, stop, limits = fetch(self, token, summary)
     end
     if not stop then
         notes, stop = Sync.notesFolder(self.fs, self.notesDir, self.dataDir)
     end
     if not stop then
-        stop = apply(self, { token = token, notes = notes, summary = summary, remaining = remaining }, selected)
+        stop = apply(self, {
+            token = token,
+            notes = notes,
+            summary = summary,
+            remaining = limits.remaining,
+            weight = limits.weight,
+            commit = not token and limits.commit or nil,
+            misses = 0,
+        }, selected)
     end
     summary.stop = stop
     return summary

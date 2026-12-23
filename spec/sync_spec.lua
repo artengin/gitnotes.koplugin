@@ -318,7 +318,8 @@ local function newWorld(setup)
         end
     end
 
-    w.github = { blobs = {}, errors = {}, calls = {} }
+    w.github = { blobs = {}, contents = {}, errors = {}, calls = {} }
+    w.raws = {}
     function w.github.tree(_, repository, branch, token)
         table.insert(w.github.calls, { "tree", repository, branch, token })
         return w.github.result, w.github.err
@@ -330,6 +331,15 @@ local function newWorld(setup)
         written(path, err and "error body" or w.github.blobs[sha])
         w.unflushed[path] = true
         return (not err) or nil, err
+    end
+
+    function w.github.raw(_, repository, commit, path, temporary)
+        table.insert(w.github.calls, { "raw", repository, commit, path, temporary })
+        step("raw " .. path)
+        local answer = w.raws[path] or w.raws.any or {}
+        written(temporary, answer.content or w.github.contents[path])
+        w.unflushed[temporary] = true
+        return (not answer.err) or nil, answer.err
     end
 
     function w.github.archive(_, repository, branch, token, path, received)
@@ -371,6 +381,7 @@ local function newWorld(setup)
     function w.entry(path, content, size)
         local sha = gitSha(content)
         w.github.blobs[sha] = content
+        w.github.contents[path] = content
         return { path = path, type = "blob", mode = "100644", sha = sha, size = size or #content }
     end
 
@@ -1750,6 +1761,59 @@ describe("sync from an archive", function()
         assert.are.equal(19, #calls(w, "blob"))
     end)
 
+    it("takes the archive while its other files weigh at most 1 MB for a download", function()
+        for _, case in ipairs({ { 20 * 1048576, 1, 0 }, { 20 * 1048576 + 1, 0, 20 } }) do
+            local w = newWorld()
+            local entries = notes(w, 20)
+            table.insert(entries, w.entry("video.mp4", "video", case[1]))
+            w.tree(entries)
+
+            assert.are.equal(20, w.sync().downloaded)
+            assert.are.equal(case[2], #calls(w, "archive"))
+            assert.are.equal(case[3], #calls(w, "blob"))
+        end
+    end)
+
+    it("counts the notes that are already on the device as other files of the archive", function()
+        local w = newWorld()
+        local entries = notes(w, 20)
+        local book = w.entry("Book.pdf", "book", 20 * 1048576 + 1)
+        table.insert(entries, book)
+        w.put(NOTES .. "/Book.pdf", "book")
+        w.saveManifest({ ["Book.pdf"] = book.sha })
+        w.tree(entries)
+
+        assert.are.equal(20, w.sync().downloaded)
+        assert.are.same({}, calls(w, "archive"))
+    end)
+
+    it("takes an entry without a size, such as a folder, for an empty one", function()
+        local w = newWorld()
+        local entries = notes(w, 20)
+        table.insert(entries, { path = "Work", type = "tree", mode = "040000", sha = gitSha("tree") })
+        table.insert(entries, { path = "module", type = "commit", mode = "160000", sha = gitSha("commit") })
+        table.insert(entries, { path = "tool.bin", type = "blob", mode = "100644", sha = gitSha("tool") })
+        table.insert(
+            entries,
+            { path = "null.bin", type = "blob", mode = "100644", sha = gitSha("null"), size = newproxy() }
+        )
+        w.github.result = { entries = entries, truncated = false }
+
+        assert.are.equal(20, w.sync().downloaded)
+        assert.are.equal(1, #calls(w, "archive"))
+    end)
+
+    it("takes an archive of any size when GitHub has no more requests left for the downloads", function()
+        local w = newWorld()
+        local entries = notes(w, 15)
+        table.insert(entries, w.entry("video.mp4", "video", 1073741824))
+        w.tree(entries)
+        w.github.result.remaining = 10
+
+        assert.are.equal(15, w.sync().downloaded)
+        assert.are.equal(1, #calls(w, "archive"))
+    end)
+
     it("takes the archive for fewer than 20 downloads when GitHub has no more requests left for them", function()
         for _, case in ipairs({ { 15, 10 }, { 10, 10 } }) do
             local w = newWorld()
@@ -1806,6 +1870,122 @@ describe("sync from an archive", function()
         assert.are.equal(20, result.moved)
         assert.are.equal(19, result.downloaded)
         assert.are.same({}, calls(w, "archive"))
+    end)
+end)
+
+describe("sync without a token", function()
+    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+    local function world(count, heavy)
+        local w = newWorld()
+        local entries = many(w, count)
+        if heavy then
+            table.insert(entries, w.entry("video.mp4", "video", 1073741824))
+            w.tree(entries)
+        end
+        w.github.result.commit = COMMIT
+        w.github.result.remaining = 59
+        return w
+    end
+
+    local function kinds(w)
+        local found = {}
+        for _, call in ipairs(w.github.calls) do
+            table.insert(found, call[1])
+        end
+        return table.concat(found, " ")
+    end
+
+    it("downloads files by the commit and spends no requests of the API on them", function()
+        local w = world(2)
+
+        assert.are.same(summary({ anonymous = true, downloaded = 2 }), w.sync())
+        assert.are.equal("tree raw raw", kinds(w))
+        assert.are.same({ "raw", "artengin/notes", COMMIT, "N01.md" }, { unpack(w.github.calls[2], 1, 4) })
+        assert.are.equal("note 1", w.read(NOTES .. "/N01.md"))
+    end)
+
+    it("takes the files from the API with a token or without the commit", function()
+        local token, commit = world(2), world(2)
+        token.token, token.reason = "github_pat_x", nil
+        commit.github.result.commit = nil
+
+        token.sync()
+        commit.sync()
+
+        assert.are.equal("tree blob blob", kinds(token))
+        assert.are.equal("tree blob blob", kinds(commit))
+    end)
+
+    it("takes no heavy archive for more files than the API has requests left", function()
+        local heavy, light = world(100, true), world(100)
+
+        assert.are.equal(100, heavy.sync().downloaded)
+        assert.is_nil(kinds(heavy):find("archive"))
+        assert.are.equal(100, light.sync().downloaded)
+        assert.are.equal("tree archive", kinds(light))
+    end)
+
+    it("takes a file from the API when it did not come whole", function()
+        local errors = {}
+        for _, kind in ipairs({ "timeout", "network", "certificate", "not_found", "moved", "http", "response" }) do
+            table.insert(errors, { err = { kind = kind } })
+        end
+        table.insert(errors, { content = "other text" })
+        for _, answer in ipairs(errors) do
+            local w = world(3)
+            w.raws["N02.md"] = answer
+
+            assert.are.same(summary({ anonymous = true, downloaded = 3 }), w.sync())
+            assert.are.equal("tree raw raw blob raw", kinds(w))
+            assert.are.equal("note 2", w.read(NOTES .. "/N02.md"))
+        end
+    end)
+
+    it("takes the rest from the API after two misses in a row or a refusal", function()
+        local misses, refusal, apart = world(4), world(3), world(4)
+        misses.raws.any = { err = { kind = "timeout" } }
+        refusal.raws.any = { err = { kind = "rate_limit" } }
+        apart.raws["N01.md"] = { err = { kind = "timeout" } }
+        apart.raws["N03.md"] = { err = { kind = "timeout" } }
+
+        assert.are.equal(4, misses.sync().downloaded)
+        assert.are.equal("tree raw blob raw blob blob blob", kinds(misses))
+        assert.are.equal(3, refusal.sync().downloaded)
+        assert.are.equal("tree raw blob blob blob", kinds(refusal))
+        assert.are.equal(4, apart.sync().downloaded)
+        assert.are.equal("tree raw blob raw raw blob raw", kinds(apart))
+    end)
+
+    it("stops and keeps what it has when the API has no requests left either", function()
+        local w = world(3)
+        w.raws["N02.md"] = { err = { kind = "rate_limit" } }
+        w.github.errors[gitSha("note 2")] = { kind = "rate_limit" }
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "rate_limit" }, result.stop)
+        assert.are.equal(1, result.downloaded)
+        assert.are.same({ ["N01.md"] = gitSha("note 1") }, w.manifest().files)
+    end)
+
+    it("tries the files by the commit again in the next repository", function()
+        local w = world(2)
+        w.raws.any = { err = { kind = "rate_limit" } }
+
+        w.sync()
+        w.raws.any = nil
+        w.sync({ notesDir = "/other", manifestPath = "/data/settings/gitnotes.other.manifest" })
+
+        assert.are.equal("tree raw blob blob tree raw raw", kinds(w))
+    end)
+
+    it("stops on an error of the disk without a try from the API", function()
+        local w = world(2)
+        w.raws.any = { err = { kind = "file", detail = "No space left on device" } }
+
+        assert.are.same({ kind = "file", detail = "No space left on device" }, w.sync().stop)
+        assert.are.equal("tree raw", kinds(w))
     end)
 end)
 
