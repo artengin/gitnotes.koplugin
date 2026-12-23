@@ -61,6 +61,10 @@ local function newWorld(setup)
         events = {},
         opened = {},
         unflushed = {},
+        stale = {},
+        named = {},
+        twins = {},
+        shared = {},
         progress = {},
         megabytes = {},
         confirms = {},
@@ -239,6 +243,7 @@ local function newWorld(setup)
                 end
                 w.files[to] = content
                 w.unflushed[from], w.unflushed[to] = nil, w.unflushed[from]
+                w.stale[to], w.named[to], w.twins[from] = w.stale[to] or target or nil, nil, to
             end
             if ok then
                 err = nil
@@ -248,6 +253,10 @@ local function newWorld(setup)
         remove = function(path)
             step("remove " .. path)
             local ok = w.drop(path)
+            w.stale[path] = ok or nil
+            if w.shared[path] then
+                w.put(w.shared[path], "text of another file")
+            end
             return ok or nil, (not ok) and "No such file or directory" or nil
         end,
         rmdir = function(path)
@@ -261,10 +270,15 @@ local function newWorld(setup)
         end,
         flush = function(path)
             step("flush " .. path)
-            w.unflushed[path] = nil
+            w.unflushed[path], w.stale[path], w.named[path] = nil, nil, true
             return true
         end,
+        flushDisk = function()
+            step("flush disk")
+            w.unflushed, w.stale, w.named, w.twins = {}, {}, {}, {}
+        end,
         writeFile = function(path, content)
+            written(path, "")
             step("write " .. path)
             return written(path, content)
         end,
@@ -293,6 +307,23 @@ local function newWorld(setup)
         end
     end
 
+    function w.loseFolders()
+        for from, to in pairs(w.twins) do
+            if w.read(to) then
+                w.put(from, w.read(to))
+            end
+            if w.named[to] then
+                w.shared[from] = to
+            else
+                w.drop(to)
+            end
+        end
+        for path in pairs(w.stale) do
+            w.put(path, "text of another file")
+        end
+        w.stale, w.named, w.twins = {}, {}, {}
+    end
+
     w.sha1 = function()
         local parts = {}
         local function append(part)
@@ -313,6 +344,8 @@ local function newWorld(setup)
             local ok, message = nil, err
             if not refused(from, to) then
                 ok, message = original(from, to)
+            elseif name == "writeFile" then
+                w.put(from, "")
             end
             return ok, message
         end
@@ -701,7 +734,7 @@ describe("sync downloads", function()
             files = { ["Work/Plan.md"] = note.sha, ["img/diagram.png"] = picture.sha },
             lfs = {},
         }, w.manifest())
-        assert.is_nil(w.read(MANIFEST .. ".tmp"))
+        assert.are.equal(w.read(MANIFEST), w.read(MANIFEST .. ".bak"))
         assert.is_nil(w.read(temporary))
     end)
 
@@ -716,13 +749,78 @@ describe("sync downloads", function()
         assert.are.same({ MANIFEST }, w.opened)
     end)
 
-    it("writes the manifest with a flushed temporary file and a rename", function()
+    it("writes the manifest only when it changes, after a flush and with a copy first", function()
         local w = newWorld()
         w.tree({ w.entry("Note.md", "x") })
 
         w.sync()
 
-        assertOrder(w.events, "write " .. MANIFEST .. ".tmp", "rename " .. MANIFEST .. ".tmp " .. MANIFEST)
+        local written = indexOf(w.events, "write " .. MANIFEST .. ".bak")
+        assert.are.equal("flush disk", w.events[written - 1])
+        assert.are.equal("flush disk", w.events[written + 1])
+        assert.are.equal("write " .. MANIFEST, w.events[written + 2])
+        w.events = {}
+
+        w.sync()
+
+        assert.are.same({ "makePath " .. NOTES }, w.events)
+    end)
+
+    it("writes the manifest again before the downloads even when it is the same", function()
+        local w = newWorld()
+        local note = w.entry("New.md", "new")
+        w.put(NOTES .. "/Same.md", "same")
+        w.saveManifest({ ["Same.md"] = gitSha("same") })
+        w.tree({ w.entry("Same.md", "same"), note })
+
+        w.sync()
+
+        local downloaded = "blob " .. note.sha .. " " .. NOTES .. "/.gitnotes-" .. note.sha .. ".tmp"
+        assertOrder(w.events, "write " .. MANIFEST, downloaded)
+    end)
+
+    it("leaves the manifest alone when its copy cannot be written", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Gone.md", "gone")
+        w.saveManifest({ ["Gone.md"] = gitSha("gone") })
+        w.tree({ w.entry("A.md", "a") })
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == MANIFEST .. ".bak"
+        end)
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, w.sync().stop)
+        assert.are.same({ ["Gone.md"] = gitSha("gone") }, w.manifest().files)
+    end)
+
+    it("restores a broken manifest from its copy before anything else", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Gone.md", "gone")
+        w.saveManifest({ ["Gone.md"] = gitSha("gone") })
+        local text = w.read(MANIFEST)
+        w.put(MANIFEST .. ".bak", text)
+        w.put(MANIFEST, "text of another file")
+        w.tree({ w.entry("A.md", "a") })
+        w.crashOn = "^meta deleted "
+
+        assert.is_false(pcall(w.sync))
+        assert.are.equal(text, w.read(MANIFEST))
+    end)
+
+    it("stops before any change when a broken manifest cannot be restored", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Gone.md", "gone")
+        w.saveManifest({ ["Gone.md"] = gitSha("gone") })
+        local text = w.read(MANIFEST)
+        w.put(MANIFEST .. ".bak", text)
+        w.put(MANIFEST, "text of another file")
+        w.tree({ w.entry("A.md", "a") })
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == MANIFEST
+        end)
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, w.sync().stop)
+        assert.are.equal("gone", w.read(NOTES .. "/Gone.md"))
+        assert.are.equal(text, w.read(MANIFEST .. ".bak"))
     end)
 
     it("stores the repository name without the .git tail", function()
@@ -789,6 +887,110 @@ describe("sync downloads", function()
 
         assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
         assert.are.equal("new text", w.read(NOTES .. "/Note.md"))
+    end)
+
+    it("keeps updated notes at every step but the removal itself", function()
+        local k, crashed, checked = 1, true, 0
+        while crashed do
+            local w = newWorld()
+            w.put(NOTES .. "/Work/A.md", "old A")
+            w.put(NOTES .. "/Work/B.md", "old B")
+            w.saveManifest({ ["Work/A.md"] = gitSha("old A"), ["Work/B.md"] = gitSha("old B") })
+            w.tree({ w.entry("Work/A.md", "new A"), w.entry("Work/B.md", "new B") })
+            w.crashAt = k
+            crashed = not pcall(w.sync)
+            w.crashAt = nil
+            local event = w.events[#w.events] or ""
+            w.loseFolders()
+            if not event:match("^remove .*/Work/[AB]%.md$") then
+                assert.are.same({}, w.sync().modified, "break at step " .. k)
+                assert.are.equal("new A", w.read(NOTES .. "/Work/A.md"), "break at step " .. k)
+                assert.are.equal("new B", w.read(NOTES .. "/Work/B.md"), "break at step " .. k)
+                checked = checked + 1
+            end
+            k = k + 1
+        end
+        assert.are.equal(k - 3, checked)
+    end)
+
+    it("keeps the manifest when the power goes out after a sync", function()
+        local w = newWorld()
+        w.tree({ w.entry("A.md", "old A"), w.entry("Edited.md", "old") })
+        w.sync()
+        w.put(NOTES .. "/Edited.md", "edited on the reader")
+        w.tree({ w.entry("A.md", "new A"), w.entry("Edited.md", "new") })
+        w.sync()
+        w.loseFolders()
+
+        assert.are.same(summary({ anonymous = true, modified = { "Edited.md" } }), w.sync())
+        assert.are.equal("edited on the reader", w.read(NOTES .. "/Edited.md"))
+    end)
+
+    it("takes an updated note off the disk before the new one comes", function()
+        local w = newWorld()
+        local full = NOTES .. "/Work/Note.md"
+        local note = w.entry("Work/Note.md", "new")
+        w.put(full, "old")
+        w.saveManifest({ ["Work/Note.md"] = gitSha("old") })
+        w.tree({ note })
+
+        w.sync()
+
+        local temporary = NOTES .. "/.gitnotes-" .. note.sha .. ".tmp"
+        local removed = indexOf(w.events, "remove " .. full)
+        assert.are.equal("flush " .. temporary, w.events[removed - 1])
+        assert.are.equal("flush disk", w.events[removed + 1])
+        assert.are.equal("rename " .. temporary .. " " .. full, w.events[removed + 2])
+    end)
+
+    it("puts a new note in place without a flush of the disk before it", function()
+        local w = newWorld()
+        local note = w.entry("Work/Note.md", "x")
+        w.tree({ note })
+
+        w.sync()
+
+        local temporary = NOTES .. "/.gitnotes-" .. note.sha .. ".tmp"
+        local flushed = indexOf(w.events, "flush " .. temporary)
+        assert.are.equal("rename " .. temporary .. " " .. NOTES .. "/Work/Note.md", w.events[flushed + 1])
+        assert.are.equal("flush disk", w.events[flushed + 2])
+        assert.are.equal("write " .. MANIFEST .. ".bak", w.events[flushed + 3])
+    end)
+
+    it("keeps the old note when it cannot be replaced", function()
+        local w = newWorld()
+        local full = NOTES .. "/Note.md"
+        w.put(full, "old")
+        w.saveManifest({ ["Note.md"] = gitSha("old") })
+        w.tree({ w.entry("Note.md", "new") })
+        w.refuse("remove", "Read-only file system", function(path)
+            return path == full
+        end)
+
+        assert.are.same(summary({ anonymous = true, failed = { "Note.md" } }), w.sync())
+        assert.are.equal("old", w.read(full))
+        assert.are.equal(gitSha("old"), w.manifest().files["Note.md"])
+    end)
+
+    it("downloads an updated note again when the new one could not take its place", function()
+        local w = newWorld()
+        local full = NOTES .. "/Note.md"
+        w.put(full, "old")
+        w.put(NOTES .. "/Note.sdr", "bookmarks")
+        w.saveManifest({ ["Note.md"] = gitSha("old") })
+        w.tree({ w.entry("Note.md", "new") })
+        local refusing = true
+        w.refuse("rename", "Input/output error", function(_, to)
+            return refusing and to == full
+        end)
+
+        assert.are.same(summary({ anonymous = true, failed = { "Note.md" } }), w.sync())
+        assert.are.equal(gitSha("old"), w.manifest().files["Note.md"])
+
+        refusing = false
+        assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
+        assert.are.equal("new", w.read(full))
+        assert.are.equal("bookmarks", w.read(NOTES .. "/Note.sdr"))
     end)
 
     it("does not place a file it cannot flush to the disk", function()
@@ -1733,7 +1935,7 @@ describe("sync from an archive", function()
         local writeFile = w.fs.writeFile
         w.fs.writeFile = function(path, content)
             local ok, err = writeFile(path, content)
-            if path == MANIFEST .. ".tmp" then
+            if path == MANIFEST then
                 saves = saves + 1
                 if saves > 1 then
                     ok, err = nil, "No space left on device"
@@ -2073,7 +2275,7 @@ describe("sync progress and saving", function()
             w.sync()
         end)
 
-        assertOrder(w.events, "meta deleted " .. NOTES .. "/Gone.md", "rename " .. MANIFEST .. ".tmp " .. MANIFEST)
+        assertOrder(w.events, "meta deleted " .. NOTES .. "/Gone.md", "write " .. MANIFEST)
         assert.are.same({}, w.manifest().files)
     end)
 
@@ -2084,7 +2286,7 @@ describe("sync progress and saving", function()
         local writeFile = w.fs.writeFile
         w.fs.writeFile = function(path, content)
             local count = select(2, content:gsub("\tN%d%d%.md", ""))
-            if path == MANIFEST .. ".tmp" then
+            if path == MANIFEST then
                 saves = saves + 1
                 assert.are.equal(({ 0, 20, 25 })[saves], count)
             end
@@ -2112,8 +2314,8 @@ describe("sync progress and saving", function()
     it("stops when the saved manifest cannot replace the old one", function()
         local w = newWorld()
         many(w, 1)
-        w.refuse("rename", "Read-only file system", function(_, to)
-            return to == MANIFEST
+        w.refuse("writeFile", "Read-only file system", function(path)
+            return path == MANIFEST
         end)
 
         assert.are.same({ kind = "manifest", detail = "Read-only file system" }, w.sync().stop)
@@ -2210,6 +2412,37 @@ describe("sync after a break", function()
             k = k + 1
         end
         assert.is_true(k > 40)
+    end)
+
+    it("keeps a note edited on the reader whatever step the power goes out at", function()
+        local whole = newWorld()
+        scenario(whole)
+        whole.sync()
+        local final = withoutSidecars(snapshot(whole))
+
+        local k, crashed, checked = 1, true, 0
+        while crashed do
+            local w = newWorld()
+            scenario(w)
+            w.crashAt = k
+            crashed = not pcall(w.sync)
+            w.crashAt = nil
+            local settled = true
+            for path in pairs(w.stale) do
+                settled = settled and not path:match("^" .. NOTES .. "/.*%.md$")
+            end
+            w.losePower()
+            w.loseFolders()
+            local again = w.sync()
+            assert.is_not_nil(indexOf(again.modified, "Edited.md"), "break at step " .. k)
+            assert.are.equal("edited on the reader", w.read(NOTES .. "/Edited.md"), "break at step " .. k)
+            if settled then
+                assert.are.same(final, withoutSidecars(snapshot(w)), "break at step " .. k)
+                checked = checked + 1
+            end
+            k = k + 1
+        end
+        assert.is_true(checked > 40)
     end)
 end)
 

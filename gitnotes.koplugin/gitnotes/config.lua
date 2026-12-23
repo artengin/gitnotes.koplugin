@@ -4,7 +4,7 @@ local Paths = require("gitnotes/paths")
 local NO_SUCH_FILE = 2
 local DEFAULT_BRANCH = "main"
 local DEFAULT_FOLDER = "notes"
-local MAX_FOLDER = 255 - #"gitnotes." - #".manifest.tmp"
+local MAX_FOLDER = 255 - #"gitnotes." - #".manifest.bak"
 
 local Config = {}
 Config.__index = Config
@@ -236,6 +236,9 @@ end
 function Config:remove(folder)
     local entry = self:entry(folder)
     local ok, err = self:removeToken(folder)
+    if ok then
+        ok, err = gone(self.fs.remove, self:manifestPath(folder) .. ".bak")
+    end
     if ok then
         ok, err = gone(self.fs.remove, self:manifestPath(folder))
     end
