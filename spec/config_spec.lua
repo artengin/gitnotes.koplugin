@@ -560,6 +560,7 @@ describe("config remove", function()
         for _, folder in ipairs({ "work", "obsidian" }) do
             config:setToken(folder, "ghp_" .. folder)
             w.write(config:manifestPath(folder), "gitnotes manifest 1\n")
+            w.write(config:manifestPath(folder) .. ".bak", "gitnotes manifest 1\n")
             w.write(config:cachePath(folder) .. "/Work/Plan.md", "copy")
             w.write(config:notesPath(folder) .. "/Work/Plan.md", "# Plan")
         end
@@ -575,6 +576,7 @@ describe("config remove", function()
 
         assert.are.same({
             "remove settings/gitnotes.work.token",
+            "remove settings/gitnotes.work.manifest.bak",
             "remove settings/gitnotes.work.manifest",
             "purge data/cache/gitnotes/work",
             "flush",
@@ -584,7 +586,10 @@ describe("config remove", function()
             { { repository = "artengin/obsidian", branch = "main", folder = "obsidian" } },
             w.settings.saved.repositories
         )
-        assert.are.same({ "gitnotes.obsidian.manifest", "gitnotes.obsidian.token" }, w.list(w.settingsDir))
+        assert.are.same(
+            { "gitnotes.obsidian.manifest", "gitnotes.obsidian.manifest.bak", "gitnotes.obsidian.token" },
+            w.list(w.settingsDir)
+        )
         assert.are.same({ "obsidian" }, w.list(w.cache))
         assert.are.equal("# Plan", w.read(w.notes .. "/work/Work/Plan.md"))
     end)

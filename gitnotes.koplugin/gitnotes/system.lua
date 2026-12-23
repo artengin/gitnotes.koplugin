@@ -6,11 +6,16 @@ local Utf8Proc = require("ffi/utf8proc")
 local util = require("util")
 require("ffi/posix_h")
 
+ffi.cdef("void sync(void);")
+
 local function writeFile(path, data)
     local file, err = io.open(path, "wb")
     local ok = file ~= nil
     if file then
         ok, err = file:write(data)
+        if ok then
+            ok, err = file:flush()
+        end
         if ok then
             ok, err = ffiUtil.fsyncOpenedFile(file)
         end
@@ -47,6 +52,9 @@ return {
             return lfs.attributes(path, "size")
         end,
         flush = flush,
+        flushDisk = function()
+            ffi.C.sync()
+        end,
         writeFile = writeFile,
     },
     metadata = {

@@ -14,6 +14,7 @@ local SAVE_EVERY = 20
 local ARCHIVE_FROM = 20
 local REQUEST_WEIGHT = 1048576
 local RAW_MISSES = 2
+local BACKUP = ".bak"
 local ARCHIVE_NAME = ".gitnotes-archive.tmp"
 local MEGABYTE = 1048576
 local LFS_SIZE = 1024
@@ -83,14 +84,42 @@ local function dropCopy(sync, path)
     prune(sync.fs, sync.cacheDir, dirname(path))
 end
 
+local function withdrawn(fs, path)
+    local ok = fs.remove(path)
+    if ok then
+        fs.flushDisk()
+    end
+    return ok
+end
+
 local function saved(sync, job)
     local fs = sync.fs
-    local temporary = sync.manifestPath .. ".tmp"
-    local ok, err = fs.writeFile(temporary, Manifest.serialize(job.current))
-    if ok then
-        ok, err = fs.rename(temporary, sync.manifestPath)
+    local text = Manifest.serialize(job.current)
+    local ok, err = true, nil
+    if text ~= job.unchanged then
+        fs.flushDisk()
+        ok, err = fs.writeFile(sync.manifestPath .. BACKUP, text)
+        if ok then
+            fs.flushDisk()
+            ok, err = fs.writeFile(sync.manifestPath, text)
+        end
     end
     return not ok and { kind = "manifest", detail = err } or nil
+end
+
+local function recalled(sync)
+    local fs = sync.fs
+    local text = readAll(fs, sync.manifestPath)
+    local manifest = Manifest.parse(text)
+    local ok, err = true, nil
+    if not manifest then
+        text = readAll(fs, sync.manifestPath .. BACKUP)
+        manifest = Manifest.parse(text)
+        if manifest then
+            ok, err = fs.writeFile(sync.manifestPath, text)
+        end
+    end
+    return manifest, text, not ok and { kind = "manifest", detail = err } or nil
 end
 
 local function cleanup(fs, places)
@@ -211,7 +240,10 @@ local function settled(sync, job, entry, existing, temporary)
             table.insert(summary.undeleted, entry.path)
         end
     else
-        placed = fs.makePath(dirname(full)) and fs.flush(temporary) and fs.rename(temporary, full)
+        placed = fs.makePath(dirname(full))
+            and fs.flush(temporary)
+            and (not existing or withdrawn(fs, full))
+            and fs.rename(temporary, full)
         if placed then
             record(job.current, entry.path, entry.sha)
             summary.downloaded = summary.downloaded + 1
@@ -450,10 +482,9 @@ local function addLfs(summary, current)
 end
 
 local function apply(sync, job, selected)
-    local fs, summary = sync.fs, job.summary
+    local fs, summary, manifest = sync.fs, job.summary, job.manifest
     summary.downloaded, summary.moved, summary.deleted = 0, 0, 0
     summary.modified, summary.failed, summary.undeleted = {}, {}, {}
-    local manifest = Manifest.parse(readAll(fs, sync.manifestPath))
     if manifest and manifest.notes ~= job.notes then
         summary.previous = manifest.notes
         manifest = nil
@@ -474,6 +505,7 @@ local function apply(sync, job, selected)
         local full = job.notes .. "/" .. entry.path
         return current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full))
     end)
+    job.unchanged = #plan.actions == 0 and job.text or nil
     local stop
     if
         plan.confirm
@@ -545,12 +577,15 @@ end
 function Sync:run()
     local token, stop = preflight(self)
     local summary = { anonymous = token == nil }
-    local selected, notes, limits
+    local selected, notes, limits, manifest, text
     if not stop then
         selected, stop, limits = fetch(self, token, summary)
     end
     if not stop then
         notes, stop = Sync.notesFolder(self.fs, self.notesDir, self.dataDir)
+    end
+    if not stop then
+        manifest, text, stop = recalled(self)
     end
     if not stop then
         stop = apply(self, {
@@ -561,6 +596,8 @@ function Sync:run()
             weight = limits.weight,
             commit = not token and limits.commit or nil,
             misses = 0,
+            manifest = manifest,
+            text = text,
         }, selected)
     end
     summary.stop = stop
