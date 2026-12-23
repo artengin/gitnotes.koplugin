@@ -122,6 +122,9 @@ local function repositoryOf(entry)
         token = function()
             return config:token(folder)
         end,
+        renamed = function(name)
+            return config:setRepository(folder, name)
+        end,
     }
 end
 

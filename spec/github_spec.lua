@@ -294,6 +294,95 @@ describe("github.tree", function()
     end)
 end)
 
+describe("github.tree of a renamed repository", function()
+    local OLD = "https://api.github.com/repos/owner/notes/git/trees/main?recursive=1"
+    local LOCATION = "https://api.github.com/repositories/1296269/git/trees/main?recursive=1"
+
+    local function redirect(location)
+        return { result = 1, code = 301, headers = { location = location }, body = "{}" }
+    end
+
+    local function urls(state)
+        local result = {}
+        for _, params in ipairs(state.params) do
+            table.insert(result, params.url)
+        end
+        return result
+    end
+
+    it("asks GitHub for the new name and gives it with the tree", function()
+        local answer = tree({ tree = { ENTRY }, truncated = false })
+        answer.headers = { ["x-ratelimit-remaining"] = "55" }
+        local github, state = harness({ redirect(LOCATION), tree({ full_name = "team/ideas" }), answer })
+
+        assert.are.same(
+            { entries = { ENTRY }, truncated = false, remaining = 55, renamed = "team/ideas" },
+            github:tree("owner/notes", "main", TOKEN)
+        )
+        assert.are.same({
+            OLD,
+            "https://api.github.com/repositories/1296269",
+            "https://api.github.com/repos/team/ideas/git/trees/main?recursive=1",
+        }, urls(state))
+        for _, params in ipairs(state.params) do
+            assert.are.equal("Bearer " .. TOKEN, params.headers.authorization)
+            assert.are.equal(false, params.redirect)
+        end
+    end)
+
+    it("follows no other address", function()
+        for _, location in ipairs({
+            "https://example.com/repositories/1296269/git/trees/main",
+            "http://api.github.com/repositories/1296269/git/trees/main",
+            "https://api.github.com.example.com/repositories/1296269/git/trees/main",
+            "https://api.github.com/repositories/../user/git/trees/main",
+            "https://api.github.com/repositories//git/trees/main",
+            "https://api.github.com/repos/team/ideas/git/trees/main",
+        }) do
+            local github, state = harness({ redirect(location) })
+
+            assert.are.same({ nil, { kind = "moved" } }, { github:tree("owner/notes", "main", TOKEN) }, location)
+            assert.are.same({ OLD }, urls(state), location)
+        end
+    end)
+
+    it("refuses an answer without a usable name", function()
+        for index, json in ipairs({ {}, { full_name = NULL }, { full_name = "a/b/c" }, NULL, "team/ideas" }) do
+            local github, state = harness({ redirect(LOCATION), tree(json) })
+
+            assert.are.same({ nil, { kind = "response" } }, { github:tree("owner/notes", "main", TOKEN) }, index)
+            assert.are.equal(2, #state.params, index)
+        end
+    end)
+
+    it("says the repository moved when the token cannot see it under the new name", function()
+        local github = harness({ redirect(LOCATION), { result = 1, code = 404, headers = {}, body = "{}" } })
+
+        assert.are.same({ nil, { kind = "moved" } }, { github:tree("owner/notes", "main", TOKEN) })
+    end)
+
+    it("gives the error of the request that failed", function()
+        local github = harness({ redirect(LOCATION), { result = 1, code = 401, headers = {}, body = "{}" } })
+
+        assert.are.same({ nil, { kind = "auth" } }, { github:tree("owner/notes", "main", TOKEN) })
+
+        local missing = { result = 1, code = 404, headers = {}, body = "{}" }
+        github = harness({ redirect(LOCATION), tree({ full_name = "team/ideas" }), missing })
+
+        assert.are.same(
+            { nil, { kind = "not_found", repository = "team/ideas", branch = "main" } },
+            { github:tree("owner/notes", "main", TOKEN) }
+        )
+    end)
+
+    it("does not follow a second redirect", function()
+        local github, state = harness({ redirect(LOCATION), tree({ full_name = "team/ideas" }), redirect(LOCATION) })
+
+        assert.are.same({ nil, { kind = "moved" } }, { github:tree("owner/notes", "main", TOKEN) })
+        assert.are.equal(3, #state.params)
+    end)
+end)
+
 describe("github status codes", function()
     local function treeError(code, headers)
         local github = harness({ { result = 1, code = code, headers = headers, body = "{}" } })

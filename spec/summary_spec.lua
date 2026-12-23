@@ -110,6 +110,24 @@ describe("summary of a run", function()
         )
     end)
 
+    it("names the new name of a renamed repository even without changes", function()
+        local text = texts.run({
+            results = { { repository = WORK, summary = changes({ renamed = "team/ideas" }) } },
+            left = {},
+        })
+
+        assert.are.equal(
+            table.concat({
+                "artengin/work",
+                "The repository has a new name on GitHub: team/ideas",
+                "Downloaded: 0",
+                "Moved: 0",
+                "Deleted: 0",
+            }, "\n"),
+            text
+        )
+    end)
+
     it("puts the stop of a repository into its own block", function()
         local text = texts.run({
             results = {

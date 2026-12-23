@@ -22,6 +22,7 @@ local function unchanged(summary)
         and summary.deleted == 0
         and count(summary.modified) + count(summary.failed) + count(summary.undeleted) == 0
         and not summary.previous
+        and not summary.renamed
 end
 
 local function names(repositories)
@@ -141,6 +142,9 @@ function Summary.new(lang)
         local lines = {}
         if summary.stop then
             table.insert(lines, texts.stop(summary.stop, summary, repository))
+        end
+        if summary.renamed then
+            table.insert(lines, T(_("The repository has a new name on GitHub: %1"), summary.renamed))
         end
         if summary.downloaded then
             table.insert(lines, T(_("Downloaded: %1"), summary.downloaded))

@@ -46,6 +46,7 @@ return {
     ["GitHub sent a response that cannot be read."] = "GitHub прислал ответ, который не удалось прочитать.",
     ["Synchronization stopped: %1"] = "Синхронизация остановлена: %1",
     ["Skipped: %1 (%2)"] = "Пропущено: %1 (%2)",
+    ["The repository has a new name on GitHub: %1"] = "У репозитория новое имя на GitHub: %1",
     ["Downloaded: %1"] = "Скачано: %1",
     ["Moved: %1"] = "Перемещено: %1",
     ["Deleted: %1"] = "Удалено: %1",
