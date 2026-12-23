@@ -172,7 +172,7 @@ describe("vault.link", function()
         assert.are.equal("Work/My plan.md", others:link("Work/Tasks.md", "My%20plan.md"))
     end)
 
-    it("keeps escapes of reserved characters as written", function()
+    it("takes escapes of reserved characters as written and decodes them when no file has such a name", function()
         local vault = Vault.new({ "C#.md", "C%23.md" }, string.lower)
 
         assert.are.equal("C%23.md", vault:link("Index.md", "C%23.md"))
@@ -193,11 +193,26 @@ describe("vault.link", function()
         for _, pair in ipairs(reserved) do
             local char, escape = pair[1], pair[2]
 
-            assert.is_nil(
-                Vault.new({ "a" .. char .. "b.md" }, string.lower):link("Index.md", "a" .. escape .. "b.md"),
-                escape
+            assert.are.equal(
+                "a" .. char .. "b.md",
+                Vault.new({ "a" .. char .. "b.md" }, string.lower):link("Index.md", "a" .. escape .. "b.md")
             )
         end
+        assert.are.equal("C#.md", Vault.new({ "C#.md" }, string.lower):link("Index.md", "C%23.md"))
+        assert.is_nil(Vault.new({ "C#.md" }, string.lower):link("Index.md", "C%2523.md"))
+    end)
+
+    it("folds dots anywhere in the path of a link", function()
+        local vault = Vault.new({ "a.md", "dir/n.md", "dir/b.md", "sub/c.md" }, string.lower)
+
+        assert.are.equal("a.md", vault:link("dir/n.md", "../sub/../a.md"))
+        assert.are.equal("dir/b.md", vault:link("dir/n.md", "x/./../b.md"))
+        assert.are.equal("sub/c.md", vault:link("dir/n.md", "../dir/../sub/c"))
+        assert.are.equal("a.md", vault:link("dir/n.md", "../../../a.md"))
+        assert.are.equal("a.md", vault:link("dir/n.md", "/a.md"))
+        assert.are.equal("a.md", vault:link("dir/n.md", "/sub/../a.md"))
+        assert.are.equal("n.md", Vault.new({ "n.md", "dir/n.md" }, string.lower):link("dir/x.md", "/../n.md"))
+        assert.is_nil(vault:link("dir/n.md", "../sub/../missing.md"))
     end)
 
     it("finds nothing when a percent sign is not followed by two hex digits", function()
