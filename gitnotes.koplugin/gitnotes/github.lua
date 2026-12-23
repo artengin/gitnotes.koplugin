@@ -10,6 +10,7 @@ local CAFILE = "data/ca-bundle.crt"
 local API_VERSION = "2022-11-28"
 local USER_AGENT = "gitnotes"
 local TREE_TYPE = "application/vnd.github+json"
+local JSON_TYPE = "application/json"
 local BLOB_TYPE = "application/vnd.github.raw+json"
 local CODELOAD = "https://codeload.github.com/"
 local RAW = "https://raw.githubusercontent.com/"
@@ -107,7 +108,7 @@ local function requested(github, request)
     return github.request(request)
 end
 
-local function send(github, request, expected, repository, branch)
+local function exchanged(github, request)
     local called, result, code, headers = pcall(requested, github, request)
     github.resetTimeout()
     local err
@@ -115,10 +116,13 @@ local function send(github, request, expected, repository, branch)
         err = { kind = "response" }
     elseif not result then
         err = networkError(github, code)
-    else
-        err = statusError(code, headers, expected, repository, branch)
     end
-    return err, headers
+    return code, headers, err
+end
+
+local function send(github, request, expected, repository, branch)
+    local code, headers, err = exchanged(github, request)
+    return err or statusError(code, headers, expected, repository, branch), headers
 end
 
 local function treeOf(data)
@@ -269,6 +273,53 @@ local function fetchArchive(github, repository, branch, token, path, received)
     return not err or nil, err
 end
 
+local function once(text)
+    local left = text
+    return function()
+        local chunk = left
+        left = nil
+        return chunk
+    end
+end
+
+local function writeError(code, headers, message)
+    local text = type(message) == "string" and message or "HTTP " .. code
+    local err = statusError(code, headers, code == 201 and 201 or 200)
+    if code == 403 and text:lower():find("rate limit", 1, true) then
+        err = { kind = "rate_limit" }
+    elseif err and (err.kind == "not_found" or code == 403 and err.kind == "http") then
+        err = { kind = "denied", detail = text }
+    elseif err and (err.kind == "empty" or err.kind == "http") then
+        err = { kind = "refused", detail = text }
+    end
+    return err
+end
+
+local function commitOf(data)
+    local commit = type(data) == "table" and data.commit
+    local sha = type(commit) == "table" and commit.sha
+    return type(sha) == "string" and sha:match(COMMIT) or nil
+end
+
+local function write(github, method, repository, path, token, body)
+    local name, err = source(repository, body.branch)
+    local result
+    if not err then
+        local chunks, text = {}, github.encode(body)
+        local request = params(API .. name .. "/contents/" .. escaped(path), TREE_TYPE, token, collector(chunks))
+        request.method = method
+        request.source = once(text)
+        request.headers["content-type"] = JSON_TYPE
+        request.headers["content-length"] = #text
+        local code, headers
+        code, headers, err = exchanged(github, request)
+        local data = not err and github.decode(table.concat(chunks))
+        err = err or writeError(code, headers, type(data) == "table" and data.message)
+        result = not err and { commit = commitOf(data) } or nil
+    end
+    return result, err
+end
+
 local function protected(fetch, ...)
     local ok, result, err = pcall(fetch, ...)
     if not ok then
@@ -295,6 +346,23 @@ end
 
 function GitHub:archive(repository, branch, token, path, received)
     return protected(fetchArchive, self, repository, branch, token, path, received)
+end
+
+function GitHub:put(repository, branch, path, text, sha, token)
+    return protected(write, self, "PUT", repository, path, token, {
+        message = (sha and "Update " or "Create ") .. path,
+        content = self.base64(text),
+        sha = sha,
+        branch = branch,
+    })
+end
+
+function GitHub:delete(repository, branch, path, sha, token)
+    return protected(write, self, "DELETE", repository, path, token, {
+        message = "Delete " .. path,
+        sha = sha,
+        branch = branch,
+    })
 end
 
 return GitHub

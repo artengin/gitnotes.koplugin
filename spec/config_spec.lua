@@ -114,7 +114,7 @@ local function newWorld(data)
     }
 
     local function newSettings(values)
-        local settings = { data = values, saved = copied(values), flushed = 0 }
+        local settings = { data = values, saved = copied(values), flushed = 0, file = w.settingsDir .. "/gitnotes.lua" }
         function settings:readSetting(key, default)
             if default and not self:has(key) then
                 self.data[key] = default
@@ -405,6 +405,138 @@ describe("config repositories", function()
     end)
 end)
 
+describe("config changes of an entry", function()
+    local w, config
+
+    before_each(function()
+        w = newWorld()
+        config = w.config()
+        config:add("artengin/work", "work")
+        config:add("artengin/obsidian", "obsidian")
+    end)
+
+    after_each(function()
+        w.destroy()
+    end)
+
+    it("are empty until a note is marked", function()
+        assert.are.same({}, config:changes("work"))
+        assert.are.same({}, config:changes("gone"))
+        assert.is_false(config:unsent())
+    end)
+
+    it("are saved in their own entry and survive a restart", function()
+        config:mark("work", "Plan.md", { kind = "edited", commit = "c1" })
+        config:mark("work", "Old.md", { kind = "deleted", commit = "c1" })
+
+        config = w.restart()
+
+        assert.are.same({
+            ["Plan.md"] = { kind = "edited", commit = "c1" },
+            ["Old.md"] = { kind = "deleted", commit = "c1" },
+        }, config:changes("work"))
+        assert.are.same({}, config:changes("obsidian"))
+        assert.is_true(config:unsent())
+    end)
+
+    local function backupOf(content)
+        w.write(w.settings.file, content)
+        w.write(w.settings.file .. ".old", "return { 'older' }")
+        local flush = w.settings.flush
+        local current, backup
+        w.settings.flush = function(...)
+            current, backup = w.read(w.settings.file), w.read(w.settings.file .. ".old")
+            return flush(...)
+        end
+        config:mark("work", "Plan.md", { kind = "edited" })
+        assert.is_nil(current)
+        return backup
+    end
+
+    it("leave the previous settings beside the new ones for a break during the write", function()
+        assert.are.equal("return { 'previous' }", backupOf("return { 'previous' }"))
+    end)
+
+    it("never replace the good copy of the settings with a broken one", function()
+        for _, broken in ipairs({ "", "return { 'prev" }) do
+            assert.are.equal("return { 'older' }", backupOf(broken))
+        end
+    end)
+
+    it("go away one by one", function()
+        config:mark("work", "Plan.md", { kind = "edited" })
+        config:mark("work", "Old.md", { kind = "deleted" })
+
+        config:mark("work", "Plan.md", nil)
+        config = w.restart()
+        assert.are.same({ ["Old.md"] = { kind = "deleted" } }, config:changes("work"))
+        config:mark("work", "Old.md", nil)
+
+        assert.are.same({}, w.restart():changes("work"))
+        assert.is_false(config:unsent())
+    end)
+
+    it("are not written for an entry that is gone", function()
+        local flushed = w.settings.flushed
+
+        config:mark("gone", "Plan.md", { kind = "edited" })
+        config:setCommit("gone", "c1")
+
+        assert.are.equal(flushed, w.settings.flushed)
+    end)
+
+    it("come with the commit of the last synchronization, saved only when it is new", function()
+        assert.is_nil(config:entry("work").commit)
+
+        config:setCommit("work", "c1")
+        local flushed = w.settings.flushed
+        config:setCommit("work", "c1")
+
+        assert.are.equal(flushed, w.settings.flushed)
+        assert.are.equal("c1", w.restart():entry("work").commit)
+    end)
+
+    it("keep the repository and the branch until they are sent", function()
+        config:mark("work", "Plan.md", { kind = "edited" })
+
+        assert.are.same({ nil, "unsent" }, { config:setRepository("work", "artengin/other") })
+        assert.are.same({ nil, "unsent" }, { config:setBranch("work", "draft") })
+        assert.are.equal("artengin/work", config:entry("work").repository)
+        assert.are.equal("main", config:entry("work").branch)
+        assert.is_true(config:setRepository("obsidian", "artengin/other"))
+        assert.is_true(config:setBranch("obsidian", "draft"))
+    end)
+
+    it("allow the same repository and branch to be saved again", function()
+        config:mark("work", "Plan.md", { kind = "edited" })
+
+        assert.is_true(config:setRepository("work", "Artengin/Work.git"))
+        assert.is_true(config:setBranch("work", "main"))
+    end)
+
+    it("keep the notes folder of all repositories until they are sent", function()
+        config:mark("work", "Plan.md", { kind = "edited" })
+
+        assert.are.same({ nil, "unsent" }, { config:setNotesDir("/mnt/ext1/other") })
+        assert.are.equal(w.notes, config:notesDir())
+        assert.is_true(config:setNotesDir(w.notes))
+        config:mark("work", "Plan.md", nil)
+        assert.is_true(config:setNotesDir("/mnt/ext1/other"))
+        assert.are.equal("/mnt/ext1/other", config:notesDir())
+    end)
+
+    it("do not stop the repository from taking its new name on GitHub", function()
+        config:mark("work", "Plan.md", { kind = "edited" })
+
+        assert.is_true(config:adoptName("work", "team/ideas"))
+
+        assert.are.equal("team/ideas", config:entry("work").repository)
+        assert.are.same({ ["Plan.md"] = { kind = "edited" } }, config:changes("work"))
+        assert.are.same({ nil, "duplicate" }, { config:adoptName("work", "artengin/obsidian") })
+        assert.are.same({ nil, "entry" }, { config:adoptName("gone", "team/other") })
+    end)
+end)
+
 describe("config token of an entry", function()
     local w, config
 
@@ -550,6 +682,7 @@ describe("config remove", function()
             "remove settings/gitnotes.work.manifest.bak",
             "remove settings/gitnotes.work.manifest",
             "purge data/cache/gitnotes/work",
+            "remove settings/gitnotes.lua",
             "flush",
         }, w.events)
         assert.are.same({ "obsidian" }, config:folders())

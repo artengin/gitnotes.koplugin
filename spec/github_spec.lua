@@ -2,9 +2,10 @@ local GitHub = require("gitnotes/github")
 
 local TOKEN = "github_pat_TOKENMARK"
 local NULL = newproxy()
+local COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 local function harness(responses)
-    local state = { params = {}, events = {}, decoded = {}, files = {} }
+    local state = { params = {}, events = {}, decoded = {}, files = {}, encoded = {}, sent = {} }
 
     local function request(params)
         table.insert(state.params, params)
@@ -22,6 +23,13 @@ local function harness(responses)
         end
         if result then
             params.sink(nil)
+        end
+        if params.source then
+            local chunk = params.source()
+            while chunk do
+                table.insert(state.sent, chunk)
+                chunk = params.source()
+            end
         end
         if response.throw then
             error(response.throw)
@@ -67,6 +75,13 @@ local function harness(responses)
     local github = GitHub.new({
         request = request,
         decode = decode,
+        encode = function(value)
+            table.insert(state.encoded, value)
+            return "json of " .. value.message
+        end,
+        base64 = function(text)
+            return "base64 of " .. text
+        end,
         setTimeout = function(block, total)
             table.insert(state.events, "set " .. block .. " " .. total)
         end,
@@ -683,7 +698,6 @@ describe("github.blob", function()
 end)
 
 describe("github.raw", function()
-    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
     local PATH = "/notes/.gitnotes/1.tmp"
 
     it("asks for the file of the commit by its encoded path and sends no token", function()
@@ -726,8 +740,6 @@ describe("github.raw", function()
 end)
 
 describe("github commit of a tree", function()
-    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
-
     it("gives the commit only when GitHub names it by a whole SHA", function()
         for _, case in ipairs({ { COMMIT, COMMIT }, { "main" }, { COMMIT .. "0" }, { NULL }, { nil } }) do
             local json = { sha = case[1], tree = {}, truncated = false }
@@ -895,6 +907,125 @@ describe("github.archive", function()
 
         assert.is_nil(result)
         assert.are.same({ kind = "response" }, err)
+    end)
+end)
+
+describe("github writes", function()
+    local function written(code, headers, json)
+        return { result = 1, code = code, headers = headers or {}, body = "{}", json = json }
+    end
+
+    local DONE = { commit = { sha = COMMIT }, content = { sha = "bbbb" } }
+
+    local WRITES = {
+        put = function(github)
+            return github:put("owner/notes", "main", "Work/Plan.md", "text", "aaaa", TOKEN)
+        end,
+        delete = function(github)
+            return github:delete("owner/notes", "main", "Work/Plan.md", "aaaa", TOKEN)
+        end,
+    }
+
+    it("put a note over the version it was made from and give the commit", function()
+        local github, state = harness({ written(200, {}, DONE) })
+
+        local result, err = github:put("owner/notes.git", "fix/#1", "Work/My plan.md", "text", "aaaa", TOKEN)
+
+        assert.is_nil(err)
+        assert.are.same({ commit = COMMIT }, result)
+        assert.are.equal(1, #state.params)
+        local params = state.params[1]
+        assert.are.equal("PUT", params.method)
+        assert.are.equal("https://api.github.com/repos/owner/notes/contents/Work/My%20plan.md", params.url)
+        assert.are.equal("peer", params.verify)
+        assert.are.equal(false, params.redirect)
+        assert.are.same({
+            ["authorization"] = "Bearer " .. TOKEN,
+            ["x-github-api-version"] = "2022-11-28",
+            ["accept"] = "application/vnd.github+json",
+            ["user-agent"] = "gitnotes",
+            ["content-type"] = "application/json",
+            ["content-length"] = #"json of Update Work/My plan.md",
+        }, params.headers)
+        assert.are.same({
+            { message = "Update Work/My plan.md", content = "base64 of text", sha = "aaaa", branch = "fix/#1" },
+        }, state.encoded)
+        assert.are.equal("json of Update Work/My plan.md", table.concat(state.sent))
+        assert.are.same({ "set 15 -1", "request", "reset" }, state.events)
+    end)
+
+    it("put a new note without a version", function()
+        local github, state = harness({ written(201, {}, DONE) })
+
+        assert.are.same({ commit = COMMIT }, github:put("owner/notes", "main", "New.md", "text", nil, TOKEN))
+        assert.are.same({ { message = "Create New.md", content = "base64 of text", branch = "main" } }, state.encoded)
+    end)
+
+    it("delete the version the note was made from", function()
+        local github, state = harness({ written(200, {}, { commit = { sha = COMMIT }, content = NULL }) })
+
+        assert.are.same({ commit = COMMIT }, WRITES.delete(github))
+        assert.are.equal("DELETE", state.params[1].method)
+        assert.are.equal("https://api.github.com/repos/owner/notes/contents/Work/Plan.md", state.params[1].url)
+        assert.are.same({ { message = "Delete Work/Plan.md", sha = "aaaa", branch = "main" } }, state.encoded)
+    end)
+
+    it("succeed without a commit when the answer cannot be read", function()
+        for name, write in pairs(WRITES) do
+            for _, json in ipairs({ false, NULL, {}, { commit = NULL }, { commit = { sha = "short" } } }) do
+                assert.are.same({}, write(harness({ written(200, {}, json or nil) })), name)
+            end
+        end
+    end)
+
+    local function errorOf(write, code, headers, message)
+        local result, err = write(harness({ written(code, headers, { message = message }) }))
+        assert.is_nil(result)
+        return err
+    end
+
+    it("name what GitHub answered", function()
+        for _, write in pairs(WRITES) do
+            assert.are.same({ kind = "auth" }, errorOf(write, 401, {}, "Bad credentials"))
+            assert.are.same({ kind = "denied", detail = "No access" }, errorOf(write, 403, {}, "No access"))
+            assert.are.same({ kind = "denied", detail = "Not Found" }, errorOf(write, 404, {}, "Not Found"))
+            assert.are.same({ kind = "refused", detail = "Changed" }, errorOf(write, 409, {}, "Changed"))
+            assert.are.same({ kind = "refused", detail = "Invalid" }, errorOf(write, 422, {}, "Invalid"))
+            assert.are.same({ kind = "refused", detail = "Oops" }, errorOf(write, 502, {}, "Oops"))
+            assert.are.same({ kind = "refused", detail = "HTTP 502" }, errorOf(write, 502, {}, nil))
+            assert.are.same({ kind = "refused", detail = "HTTP 409" }, errorOf(write, 409, nil, NULL))
+            assert.are.same({ kind = "moved" }, errorOf(write, 301, {}, "Moved Permanently"))
+        end
+    end)
+
+    it("tell the request limit from missing rights", function()
+        for _, write in pairs(WRITES) do
+            assert.are.same({ kind = "rate_limit" }, errorOf(write, 429, {}, "Slow down"))
+            assert.are.same({ kind = "rate_limit" }, errorOf(write, 403, { ["x-ratelimit-remaining"] = "0" }, "No"))
+            assert.are.same({ kind = "rate_limit" }, errorOf(write, 403, { ["retry-after"] = "60" }, "No"))
+            assert.are.same(
+                { kind = "rate_limit" },
+                errorOf(write, 403, {}, "You have exceeded a secondary rate limit.")
+            )
+        end
+    end)
+
+    it("name the network errors and never throw", function()
+        for _, write in pairs(WRITES) do
+            local _, timeout = write(harness({ { code = "wantread" } }))
+            local _, thrown = write(harness({ { result = 1, code = 200, body = "", throw = "boom" } }))
+
+            assert.are.same({ kind = "timeout" }, timeout)
+            assert.are.same({ kind = "response" }, thrown)
+        end
+    end)
+
+    it("send nothing to a repository or a branch without a name", function()
+        local github, state = harness({})
+
+        assert.are.same({ nil, { kind = "repository" } }, { github:put("owner", "main", "A.md", "a", nil, TOKEN) })
+        assert.are.same({ nil, { kind = "branch" } }, { github:delete("owner/notes", "", "A.md", "aaaa", TOKEN) })
+        assert.are.equal(0, #state.params)
     end)
 end)
 

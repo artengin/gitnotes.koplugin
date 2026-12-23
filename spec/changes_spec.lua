@@ -1,0 +1,187 @@
+local Changes = require("gitnotes/changes")
+
+local BASE, MINE, THEIRS = "base", "mine", "theirs"
+
+local function check(kind, cases)
+    for index, case in ipairs(cases) do
+        local change = { kind = kind, sent = case.sent }
+        assert.are.equal(case.action, (Changes.decide(change, case)), kind .. " " .. index)
+    end
+end
+
+describe("changes of a note", function()
+    it("remember the commit the note was synchronized with", function()
+        assert.are.same({ kind = "edited", commit = "c1" }, Changes.edited(nil, "c1"))
+        assert.are.same({ kind = "deleted", commit = "c1" }, Changes.deleted(nil, BASE, "c1"))
+    end)
+
+    it("keep the first commit and the text sent when the note is edited again", function()
+        local change = { kind = "edited", commit = "c1", sent = "s1" }
+
+        assert.are.same({ kind = "edited", commit = "c1", sent = "s1" }, Changes.edited(change, "c2"))
+    end)
+
+    it("turn a deleted or restored note into an edited one from the same commit", function()
+        for _, kind in ipairs({ "deleted", "restore" }) do
+            assert.are.same(
+                { kind = "edited", commit = "c1", sent = "s1" },
+                Changes.edited({ kind = kind, commit = "c1", sent = "s1" }, "c2")
+            )
+        end
+    end)
+
+    it("turn an edited note into a deleted one from the same commit", function()
+        assert.are.same(
+            { kind = "deleted", commit = "c1", sent = "s1" },
+            Changes.deleted({ kind = "edited", commit = "c1", sent = "s1" }, BASE, "c2")
+        )
+    end)
+
+    it("never take a newer commit for a note marked without one", function()
+        assert.are.same({ kind = "edited" }, Changes.edited({ kind = "edited" }, "c2"))
+        assert.are.same({ kind = "deleted" }, Changes.deleted({ kind = "edited" }, BASE, "c2"))
+    end)
+
+    it("vanish when a note GitHub never had is deleted", function()
+        assert.is_nil(Changes.deleted({ kind = "edited", commit = "c1" }, nil, "c1"))
+        assert.is_nil(Changes.deleted(nil, nil, "c1"))
+    end)
+
+    it("stay when a new note that may have reached GitHub is deleted", function()
+        assert.are.same(
+            { kind = "deleted", commit = "c1", sent = "s1" },
+            Changes.deleted({ kind = "edited", commit = "c1", sent = "s1" }, nil, "c1")
+        )
+    end)
+
+    it("leave the given change as it was", function()
+        local change = { kind = "edited", commit = "c1" }
+
+        Changes.deleted(change, BASE, "c2")
+
+        assert.are.same({ kind = "edited", commit = "c1" }, change)
+    end)
+end)
+
+describe("changes.path", function()
+    it("gives the spelling of the manifest, then of a change, then the given one", function()
+        local files, changes = { ["Work/Plan.md"] = BASE }, { ["New.md"] = { kind = "edited" } }
+
+        assert.are.equal("Work/Plan.md", Changes.path("work/plan.md", files, changes, string.lower))
+        assert.are.equal("New.md", Changes.path("NEW.md", files, changes, string.lower))
+        assert.are.equal("Other.md", Changes.path("Other.md", files, changes, string.lower))
+    end)
+
+    it("prefers the exact spelling", function()
+        local files = { ["a.md"] = BASE, ["A.md"] = BASE }
+
+        assert.are.equal("a.md", Changes.path("a.md", files, {}, string.lower))
+        assert.are.equal("A.md", Changes.path("A.md", files, {}, string.lower))
+    end)
+end)
+
+describe("changes.decide for an edited note", function()
+    it("sends the text over the version it was made from", function()
+        check("edited", { { base = BASE, file = MINE, remote = BASE, action = "send" } })
+    end)
+
+    it("sends the text as a new note when GitHub has none", function()
+        check("edited", {
+            { file = MINE, action = "send" },
+            { base = BASE, file = MINE, action = "send" },
+        })
+    end)
+
+    it("leaves the note to the reader when GitHub has another text", function()
+        check("edited", {
+            { base = BASE, file = MINE, remote = THEIRS, action = "conflict" },
+            { file = MINE, remote = THEIRS, action = "conflict" },
+        })
+    end)
+
+    it("leaves the note to the reader when GitHub has its name in another letter case", function()
+        check("edited", {
+            { file = MINE, twin = true, action = "conflict" },
+            { base = BASE, file = MINE, twin = true, action = "conflict" },
+        })
+    end)
+
+    it("accepts the text GitHub already has", function()
+        check("edited", {
+            { base = BASE, file = MINE, remote = MINE, action = "accept" },
+            { file = MINE, remote = MINE, action = "accept" },
+            { base = BASE, file = BASE, remote = BASE, action = "accept" },
+        })
+    end)
+
+    it("has nothing to send without a new text", function()
+        check("edited", {
+            { base = BASE, remote = BASE, action = "release" },
+            { base = BASE, file = "none", empty = true, remote = BASE, action = "release" },
+            { file = "none", empty = true, action = "release" },
+            { base = BASE, file = BASE, remote = THEIRS, action = "release" },
+            { base = BASE, file = BASE, action = "release" },
+        })
+    end)
+
+    it("takes the text sent before for the base when GitHub has it", function()
+        check("edited", {
+            { base = BASE, sent = "sent", file = MINE, remote = "sent", action = "send" },
+            { sent = "sent", file = MINE, remote = "sent", action = "send" },
+            { base = BASE, sent = "sent", file = BASE, remote = "sent", action = "send" },
+            { base = BASE, sent = "sent", file = MINE, remote = THEIRS, action = "conflict" },
+            { base = BASE, sent = "sent", file = MINE, remote = BASE, action = "send" },
+        })
+    end)
+end)
+
+describe("changes.decide for a deleted note", function()
+    it("deletes the version it was made from", function()
+        check("deleted", {
+            { base = BASE, remote = BASE, action = "delete" },
+            { sent = "sent", remote = "sent", action = "delete" },
+        })
+    end)
+
+    it("keeps the version changed on GitHub", function()
+        check("deleted", {
+            { base = BASE, remote = THEIRS, action = "keep" },
+            { remote = THEIRS, action = "keep" },
+            { base = BASE, twin = true, action = "keep" },
+            { twin = true, action = "keep" },
+        })
+    end)
+
+    it("has nothing to delete when GitHub has the note no more", function()
+        check("deleted", { { base = BASE, action = "release" }, { sent = "sent", action = "release" } })
+    end)
+
+    it("deletes nothing while the note is on the reader", function()
+        check("deleted", {
+            { base = BASE, file = BASE, remote = BASE, action = "release" },
+            { base = BASE, file = MINE, action = "release" },
+        })
+    end)
+end)
+
+describe("changes.decide for a restored note", function()
+    it("takes the version of GitHub", function()
+        check("restore", {
+            { base = BASE, file = MINE, remote = BASE, action = "replace" },
+            { base = BASE, file = MINE, remote = THEIRS, action = "replace" },
+            { base = BASE, remote = BASE, action = "replace" },
+        })
+    end)
+
+    it("accepts the text GitHub already has", function()
+        check("restore", { { base = BASE, file = THEIRS, remote = THEIRS, action = "accept" } })
+    end)
+
+    it("removes the note GitHub has no more", function()
+        check("restore", {
+            { base = BASE, file = MINE, action = "remove" },
+            { base = BASE, action = "remove" },
+            { base = BASE, file = MINE, twin = true, action = "remove" },
+        })
+    end)
+end)
