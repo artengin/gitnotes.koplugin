@@ -36,6 +36,8 @@ local function sidecar(path)
     return (path:gsub("%.[^./]*$", "")) .. ".sdr"
 end
 
+local COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
 local function many(w, count, folder)
     local entries = {}
     for index = 1, count do
@@ -68,6 +70,7 @@ local function newWorld(setup)
         progress = {},
         megabytes = {},
         confirms = {},
+        renames = {},
         caseless = setup and setup.caseless,
         steps = 0,
         seconds = 0,
@@ -471,6 +474,11 @@ local function newWorld(setup)
             end,
             token = function()
                 return w.token, w.reason
+            end,
+            renamed = function(name)
+                table.insert(w.renames, name)
+                step("renamed " .. name)
+                return not w.renameRefused
             end,
             repository = "artengin/notes",
             branch = "main",
@@ -1648,6 +1656,131 @@ describe("sync with another source", function()
     end)
 end)
 
+describe("sync of a renamed repository", function()
+    local function renamedWorld()
+        local w = newWorld()
+        local note = w.entry("Note.md", "x")
+        w.tree({ note })
+        w.sync()
+        w.events, w.github.calls = {}, {}
+        w.github.result.renamed = "team/ideas"
+        return w, note
+    end
+
+    it("goes on under the new name without a question", function()
+        local w, note = renamedWorld()
+        local fresh = w.entry("New.md", "new")
+        w.tree({ note, fresh })
+        w.github.result.renamed = "team/ideas"
+
+        local result = w.sync()
+
+        assert.are.same(summary({ anonymous = true, downloaded = 1, renamed = "team/ideas" }), result)
+        assert.are.same({}, w.confirms)
+        assert.are.same({ "tree", "artengin/notes", "main" }, w.github.calls[1])
+        assert.are.same({ "blob", "team/ideas", fresh.sha }, {
+            w.github.calls[2][1],
+            w.github.calls[2][2],
+            w.github.calls[2][3],
+        })
+        assert.are.same({ "team/ideas" }, w.renames)
+        assert.are.equal("team/ideas", w.manifest().repo)
+    end)
+
+    it("saves the new name in the manifest before the settings even when no file changed", function()
+        local w = renamedWorld()
+
+        assert.are.same(summary({ anonymous = true, renamed = "team/ideas" }), w.sync())
+        assertOrder(w.events, "write " .. MANIFEST, "renamed team/ideas")
+        assert.are.equal("team/ideas", w.manifest().repo)
+    end)
+
+    it("keeps the name in the settings when the manifest cannot be saved", function()
+        local w = renamedWorld()
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == MANIFEST
+        end)
+
+        local result = w.sync()
+
+        assert.are.equal("manifest", result.stop.kind)
+        assert.is_nil(result.renamed)
+        assert.are.same({}, w.renames)
+    end)
+
+    it("takes the new name again after a break between the manifest and the settings", function()
+        local w = renamedWorld()
+        w.saveManifest(w.manifest().files, { repo = "team/ideas" })
+
+        assert.are.same(summary({ anonymous = true, renamed = "team/ideas" }), w.sync())
+        assert.are.same({}, w.confirms)
+    end)
+
+    it("still asks when the folder holds the files of another repository", function()
+        local w = renamedWorld()
+        w.saveManifest(w.manifest().files, { repo = "artengin/other" })
+        w.accept = false
+
+        assert.are.same({ kind = "declined" }, w.sync().stop)
+        assert.are.same(
+            { { { repo = "artengin/other", branch = "main" }, { repo = "team/ideas", branch = "main" } } },
+            w.confirms
+        )
+        assert.are.same({}, w.renames)
+    end)
+
+    it("reports the new name even when the settings refuse it", function()
+        local w = renamedWorld()
+        w.renameRefused = true
+
+        assert.are.same(summary({ anonymous = true, renamed = "team/ideas" }), w.sync())
+    end)
+
+    it("knows its own manifest by the old name in another letter case or with the .git tail", function()
+        for _, repository in ipairs({ "Artengin/Notes", "artengin/notes.git" }) do
+            local w = renamedWorld()
+
+            w.sync({ repository = repository })
+
+            assert.are.same({}, w.confirms, repository)
+        end
+    end)
+
+    it("downloads a file by its commit under the new name", function()
+        local w, note = renamedWorld()
+        w.tree({ note, w.entry("New.md", "new") })
+        w.github.result.renamed, w.github.result.commit = "team/ideas", COMMIT
+
+        assert.are.equal(1, w.sync().downloaded)
+        assert.are.same({ "raw", "team/ideas" }, { w.github.calls[2][1], w.github.calls[2][2] })
+        assert.are.equal(2, #w.github.calls)
+    end)
+
+    it("downloads the archive under the new name", function()
+        local w = newWorld()
+        w.tree(many(w, 25))
+        w.github.result.renamed = "team/ideas"
+
+        assert.are.equal(25, w.sync().downloaded)
+        assert.are.same({ "archive", "team/ideas" }, { w.github.calls[2][1], w.github.calls[2][2] })
+        assert.are.equal(2, #w.github.calls)
+    end)
+
+    it("saves the new name when the synchronization is cancelled", function()
+        local w, note = renamedWorld()
+        w.tree({ note, w.entry("New.md", "new") })
+        w.github.result.renamed = "team/ideas"
+        w.cancelAt = 1
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "cancelled" }, result.stop)
+        assert.are.equal("team/ideas", result.renamed)
+        assert.are.same({ "team/ideas" }, w.renames)
+        assert.are.equal("team/ideas", w.manifest().repo)
+    end)
+end)
+
 describe("sync and the real path of the notes folder", function()
     it("takes a manifest of another folder as missing and leaves that folder alone", function()
         local w = newWorld()
@@ -2080,8 +2213,6 @@ describe("sync from an archive", function()
 end)
 
 describe("sync without a token", function()
-    local COMMIT = "0123456789abcdef0123456789abcdef01234567"
-
     local function world(count, heavy)
         local w = newWorld()
         local entries = many(w, count)

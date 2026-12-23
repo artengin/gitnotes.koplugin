@@ -4,6 +4,8 @@ local GitHub = {}
 GitHub.__index = GitHub
 
 local API = "https://api.github.com/repos/"
+local REPOSITORIES = "https://api.github.com/repositories/"
+local RENAMED = "^https://api%.github%.com/repositories/(%d+)/"
 local CAFILE = "data/ca-bundle.crt"
 local API_VERSION = "2022-11-28"
 local USER_AGENT = "gitnotes"
@@ -141,19 +143,57 @@ local function source(repository, branch)
     return name, err
 end
 
-local function fetchTree(github, repository, branch, token)
-    local name, err = source(repository, branch)
+local function fetchJson(github, url, token, name, branch)
+    local chunks = {}
+    local err, headers = send(github, params(url, TREE_TYPE, token, collector(chunks)), 200, name, branch)
+    local data
+    if not err then
+        data = github.decode(table.concat(chunks))
+    end
+    return data, err, headers or {}
+end
+
+local function requestTree(github, name, branch, token)
+    local url = API .. name .. "/git/trees/" .. escaped(branch) .. "?recursive=1"
+    local data, err, headers = fetchJson(github, url, token, name, branch)
     local result
     if not err then
-        local chunks = {}
-        local url = API .. name .. "/git/trees/" .. escaped(branch) .. "?recursive=1"
-        local headers
-        err, headers = send(github, params(url, TREE_TYPE, token, collector(chunks)), 200, name, branch)
-        if not err then
-            result, err = treeOf(github.decode(table.concat(chunks)))
+        result, err = treeOf(data)
+    end
+    if result then
+        result.remaining = tonumber(headers["x-ratelimit-remaining"])
+    end
+    return result, err, headers
+end
+
+local function newName(github, id, token)
+    local data, err = fetchJson(github, REPOSITORIES .. id, token)
+    local result
+    if not err then
+        local full = type(data) == "table" and data.full_name
+        result = GitHub.repositoryName(type(full) == "string" and full)
+        err = not result and { kind = "response" } or nil
+    elseif err.kind == "not_found" then
+        err = { kind = "moved" }
+    end
+    return result, err
+end
+
+local function fetchTree(github, repository, branch, token)
+    local name, err = source(repository, branch)
+    local result, headers
+    if not err then
+        result, err, headers = requestTree(github, name, branch, token)
+    end
+    local id = err and err.kind == "moved" and (headers.location or ""):match(RENAMED)
+    if id then
+        local renamed
+        renamed, err = newName(github, id, token)
+        if renamed then
+            result, err = requestTree(github, renamed, branch, token)
         end
         if result then
-            result.remaining = tonumber(headers and headers["x-ratelimit-remaining"])
+            result.renamed = renamed
         end
     end
     return result, err

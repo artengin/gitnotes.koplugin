@@ -423,6 +423,10 @@ local function execute(sync, job, plan)
         end
     end
     local final = saved(sync, job)
+    if not final and job.renamed then
+        sync.renamed(job.renamed)
+        job.summary.renamed = job.renamed
+    end
     return stop or final
 end
 
@@ -433,10 +437,21 @@ local function addLfs(summary, current)
     table.sort(summary.skipped, byPath)
 end
 
+local function adoptName(sync, job)
+    local manifest = job.manifest
+    if manifest and sync.lower(manifest.repo) == sync.lower(GitHub.repositoryName(sync.repository)) then
+        manifest.repo = job.renamed
+    end
+    sync.repository = job.renamed
+end
+
 local function apply(sync, job, selected)
     local fs, summary, manifest = sync.fs, job.summary, job.manifest
     summary.downloaded, summary.moved, summary.deleted = 0, 0, 0
     summary.modified, summary.failed, summary.undeleted = {}, {}, {}
+    if job.renamed then
+        adoptName(sync, job)
+    end
     if manifest and manifest.notes ~= job.notes then
         summary.previous = manifest.notes
         manifest = nil
@@ -500,7 +515,12 @@ local function fetch(sync, token, summary)
             err = { kind = "response" }
         else
             selected, summary.skipped = chosen, skipped
-            limits = { remaining = tree.remaining, weight = weight(tree.entries), commit = tree.commit }
+            limits = {
+                remaining = tree.remaining,
+                weight = weight(tree.entries),
+                commit = tree.commit,
+                renamed = tree.renamed,
+            }
             if #chosen == 0 then
                 err = { kind = "nothing" }
             end
@@ -549,6 +569,7 @@ function Sync:run()
             weight = limits.weight,
             commit = not token and limits.commit or nil,
             misses = 0,
+            renamed = limits.renamed,
             manifest = manifest,
             text = text,
         }, selected)
