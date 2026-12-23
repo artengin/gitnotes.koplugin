@@ -43,6 +43,9 @@ return {
             return lfs.symlinkattributes(path, "mode")
         end,
         open = io.open,
+        readFile = function(path)
+            return util.readFromFile(path, "rb")
+        end,
         rename = os.rename,
         remove = os.remove,
         makePath = util.makePath,

@@ -194,10 +194,7 @@ local function newWorld(setup)
                 handle = {
                     read = function(_, size)
                         local chunk
-                        if size == "*a" then
-                            chunk = content:sub(at)
-                            at = #content + 1
-                        elseif at <= #content then
+                        if at <= #content then
                             chunk = content:sub(at, at + size - 1)
                             at = at + size
                         end
@@ -211,6 +208,13 @@ local function newWorld(setup)
                 err = path .. ": No such file or directory"
             end
             return handle, err
+        end,
+        readFile = function(path)
+            local content = w.read(path)
+            if content then
+                table.insert(w.opened, path)
+            end
+            return content
         end,
         size = function(path)
             local content = w.read(path)

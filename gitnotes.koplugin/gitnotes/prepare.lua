@@ -4,7 +4,7 @@ local Html = require("gitnotes/html")
 local Text = require("gitnotes/text")
 local Vault = require("gitnotes/vault")
 
-local trimmed, extension = Text.trimmed, Text.extension
+local trimmed, extension, firstMatch = Text.trimmed, Text.extension, Text.firstMatch
 
 local Prepare = {}
 
@@ -600,14 +600,6 @@ local function isIndented(line)
     return line:find("%S") and (line:find("^    ") or line:find("^ ? ? ?\t")) ~= nil
 end
 
-local function isBreak(line)
-    local result = false
-    for _, pattern in ipairs(BREAKS) do
-        result = result or line:find(pattern) ~= nil
-    end
-    return result
-end
-
 local function htmlBlock(line, opens, context)
     local start, slash, name, after = line:match("^ ? ? ?()<(/?)([A-Za-z][A-Za-z0-9%-]*)()")
     local lowered = name and name:lower()
@@ -626,7 +618,7 @@ end
 
 local function isLazy(line, code)
     return line:find("%S")
-        and not isBreak(line)
+        and not firstMatch(BREAKS, line)
         and not code
         and not line:find(FOOTNOTE)
         and not heading(line)

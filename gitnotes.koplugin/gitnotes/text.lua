@@ -32,6 +32,14 @@ function Text.segments(path)
     return result
 end
 
+function Text.firstMatch(patterns, text, at)
+    local result
+    for _, pattern in ipairs(patterns) do
+        result = result or text:match(pattern, at)
+    end
+    return result
+end
+
 function Text.byPath(a, b)
     return a.path < b.path
 end

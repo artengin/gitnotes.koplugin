@@ -1,5 +1,6 @@
 local GitHub = require("gitnotes/github")
 local Paths = require("gitnotes/paths")
+local Text = require("gitnotes/text")
 
 local NO_SUCH_FILE = 2
 local DEFAULT_BRANCH = "main"
@@ -37,19 +38,12 @@ local function takenNames(config)
 end
 
 function Config.new(options)
-    return setmetatable({
-        settings = options.settings,
-        fs = options.fs,
-        lower = options.lower,
-        settings_dir = options.settings_dir,
-        cache_dir = options.cache_dir,
-        default_notes_dir = options.default_notes_dir,
-    }, Config)
+    return setmetatable(options, Config)
 end
 
 function Config.checkToken(text)
     local token, reason
-    local trimmed = text:match("^%s*(.-)%s*$")
+    local trimmed = Text.trimmed(text)
     if trimmed == "" then
         reason = "empty"
     elseif trimmed:match("^[A-Za-z0-9_]+$") then
@@ -64,19 +58,6 @@ function Config.wholeToken(token)
     return #token == 93 and token:match("^github_pat_") ~= nil
         or #token == 40 and token:match("^ghp_") ~= nil
         or token:match("^" .. ("%x"):rep(40) .. "$") ~= nil
-end
-
-function Config.readToken(path)
-    local token, reason
-    local file = io.open(path, "rb")
-    if file then
-        local content = file:read("*a")
-        file:close()
-        token, reason = Config.checkToken(content)
-    else
-        reason = "missing"
-    end
-    return token, reason
 end
 
 function Config:notesDir()
@@ -201,7 +182,12 @@ function Config:cachePath(folder)
 end
 
 function Config:token(folder)
-    return Config.readToken(self:tokenPath(folder))
+    local content = self.fs.readFile(self:tokenPath(folder))
+    local token, reason = nil, "missing"
+    if content then
+        token, reason = Config.checkToken(content)
+    end
+    return token, reason
 end
 
 function Config:setToken(folder, text)
@@ -234,7 +220,6 @@ function Config:removeToken(folder)
 end
 
 function Config:remove(folder)
-    local entry = self:entry(folder)
     local ok, err = self:removeToken(folder)
     if ok then
         ok, err = gone(self.fs.remove, self:manifestPath(folder) .. ".bak")
@@ -244,13 +229,13 @@ function Config:remove(folder)
     end
     if ok then
         self.fs.purgeDir(self:cachePath(folder))
-        local entries = self:entries()
-        for index = #entries, 1, -1 do
-            if entries[index] == entry then
-                table.remove(entries, index)
+        local rest = {}
+        for _, entry in ipairs(self:entries()) do
+            if entry.folder ~= folder then
+                table.insert(rest, entry)
             end
         end
-        saved(self, "repositories", entries)
+        saved(self, "repositories", rest)
     end
     return ok, err
 end

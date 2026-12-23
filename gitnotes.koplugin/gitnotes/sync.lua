@@ -29,16 +29,6 @@ local function extension(path)
     return path:match("(%.[^./]*)$") or ""
 end
 
-local function readAll(fs, path)
-    local content
-    local file = fs.open(path, "rb")
-    if file then
-        content = file:read("*a")
-        file:close()
-    end
-    return content
-end
-
 local function blobSha(sync, path)
     local fs = sync.fs
     local size = fs.size(path)
@@ -109,11 +99,11 @@ end
 
 local function recalled(sync)
     local fs = sync.fs
-    local text = readAll(fs, sync.manifestPath)
+    local text = fs.readFile(sync.manifestPath)
     local manifest = Manifest.parse(text)
     local ok, err = true, nil
     if not manifest then
-        text = readAll(fs, sync.manifestPath .. BACKUP)
+        text = fs.readFile(sync.manifestPath .. BACKUP)
         manifest = Manifest.parse(text)
         if manifest then
             ok, err = fs.writeFile(sync.manifestPath, text)
@@ -122,19 +112,17 @@ local function recalled(sync)
     return manifest, text, not ok and { kind = "manifest", detail = err } or nil
 end
 
-local function cleanup(fs, places)
-    for _, place in ipairs(places) do
-        local names = {}
-        if fs.mode(place[1]) == "directory" then
-            for name in fs.dir(place[1]) do
-                if name:match(place[2]) then
-                    table.insert(names, name)
-                end
+local function cleanup(fs, dir, pattern)
+    local names = {}
+    if fs.mode(dir) == "directory" then
+        for name in fs.dir(dir) do
+            if name:match(pattern) then
+                table.insert(names, name)
             end
         end
-        for _, name in ipairs(names) do
-            fs.remove(place[1] .. "/" .. name)
-        end
+    end
+    for _, name in ipairs(names) do
+        fs.remove(dir .. "/" .. name)
     end
 end
 
@@ -233,7 +221,7 @@ local function settled(sync, job, entry, existing, temporary)
     local fs, summary = sync.fs, job.summary
     local full = job.notes .. "/" .. entry.path
     local placed = false
-    if entry.size < LFS_SIZE and startsWith(readAll(fs, temporary) or "", LFS_PREFIX) then
+    if entry.size < LFS_SIZE and startsWith(fs.readFile(temporary) or "", LFS_PREFIX) then
         if not existing or removed(sync, job, entry.path, true) then
             record(job.current, entry.path, entry.sha, true)
         else
@@ -325,42 +313,6 @@ local function download(sync, job, entry, fetch)
     return stop, missed
 end
 
-local function paired(job, plan)
-    local current = job.current
-    local deletes, downloads, sources = {}, {}, {}
-    for _, action in ipairs(plan.actions) do
-        if action.kind == "delete" then
-            table.insert(deletes, action.path)
-        else
-            table.insert(downloads, action.entry)
-        end
-    end
-    for _, path in ipairs(deletes) do
-        local sha = current.files[path]
-        if not Paths.unsafe(path) then
-            sources[sha] = sources[sha] or {}
-            table.insert(sources[sha], path)
-        end
-    end
-    local moves, rest, used = {}, {}, {}
-    for _, entry in ipairs(downloads) do
-        local from = sources[entry.sha] and table.remove(sources[entry.sha], 1)
-        if from then
-            used[from] = true
-            table.insert(moves, { from = from, entry = entry })
-        else
-            table.insert(rest, entry)
-        end
-    end
-    local remaining = {}
-    for _, path in ipairs(deletes) do
-        if not used[path] then
-            table.insert(remaining, path)
-        end
-    end
-    return remaining, moves, rest
-end
-
 local function step(sync, job, action)
     local due = not job.shownAt or sync.clock() - job.shownAt >= PROGRESS_EVERY
     local going = not due or sync.progress(job.done + 1, job.total)
@@ -443,15 +395,15 @@ local function prefersArchive(job, downloads)
 end
 
 local function execute(sync, job, plan)
-    local deletes, moves, downloads = paired(job, plan)
-    job.total, job.done, job.fetched = #plan.actions, 0, 0
+    local downloads = plan.downloads
+    job.total, job.done, job.fetched = plan.total, 0, 0
     local stop
-    for _, path in ipairs(deletes) do
+    for _, path in ipairs(plan.deletes) do
         stop = stop or step(sync, job, function()
             delete(sync, job, path)
         end)
     end
-    for _, move in ipairs(moves) do
+    for _, move in ipairs(plan.moves) do
         stop = stop or step(sync, job, function()
             relocate(sync, job, move, downloads)
         end)
@@ -505,7 +457,7 @@ local function apply(sync, job, selected)
         local full = job.notes .. "/" .. entry.path
         return current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full))
     end)
-    job.unchanged = #plan.actions == 0 and job.text or nil
+    job.unchanged = plan.total == 0 and job.text or nil
     local stop
     if
         plan.confirm
@@ -516,7 +468,8 @@ local function apply(sync, job, selected)
     then
         stop = { kind = "declined" }
     else
-        cleanup(fs, { { job.notes, NOTES_TEMPORARY }, { sync.cacheDir, CACHE_TEMPORARY } })
+        cleanup(fs, job.notes, NOTES_TEMPORARY)
+        cleanup(fs, sync.cacheDir, CACHE_TEMPORARY)
         stop = execute(sync, job, plan)
         addLfs(summary, current)
     end
@@ -625,7 +578,7 @@ local function shared(options)
             err.dir = options.notesDir
             stop = err
         else
-            cleanup(options.fs, { { real, NOTES_TEMPORARY } })
+            cleanup(options.fs, real, NOTES_TEMPORARY)
         end
     end
     return stop
