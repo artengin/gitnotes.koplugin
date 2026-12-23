@@ -533,6 +533,21 @@ describe("prepare.note formatting", function()
         assert.are.equal("**a:** 50%% %%x%%  \n\n", note("---\na: 50%% %%x%%\n---\n"))
     end)
 
+    it("takes a block between lines of three dashes without a key first for text", function()
+        assert.are.equal(
+            '---  \n\nIntro  \n\n# <a id="one"></a>One  \n\nText  \n\n---  \n\nEnd',
+            note("---\n\nIntro\n\n# One\n\nText\n\n---\n\nEnd")
+        )
+        assert.are.equal('---  \n# <a id="one"></a>One  \n\n---  \nEnd', note("---\n# One\n\n---\nEnd"))
+        assert.are.equal("---  \n- a: b  \n\n---  \nEnd", note("---\n- a: b\n\n---\nEnd"))
+    end)
+
+    it("takes empty lines and comments before the first key for front matter", function()
+        assert.are.equal("**a:** b  \n\nText", note("---\n\n# c\n\na: b\n---\nText"))
+        assert.are.equal("Text", note("---\n\n---\nText"))
+        assert.are.equal("Text", note("---\n a: b\n c: d\n---\nText"))
+    end)
+
     it("cuts a comment between two pairs of percent signs on one line and leaves an unclosed one as text", function()
         assert.are.equal("a  b ", note("a %%hidden%% b %%x%%"))
         assert.are.equal("Sale 50%% off  \nnext", note("Sale 50%% off\nnext"))

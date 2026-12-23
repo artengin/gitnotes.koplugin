@@ -70,14 +70,22 @@ local function markdown(text, link)
     return table.concat(parts)
 end
 
+local function property(line)
+    local key, rest = line:match("^([^%s#%-][^:]*):[ \t]+(.*)$")
+    return key or line:match("^([^%s#%-][^:]*):$"), rest
+end
+
+local function isSkipped(line)
+    return not line:find("%S") or line:find("^%s*#") ~= nil
+end
+
 local function properties(lines, last)
     local entries = {}
     for index = 2, last - 1 do
         local line = lines[index]:gsub("\r?\n$", "")
-        local key, rest = line:match("^([^%s#%-][^:]*):[ \t]+(.*)$")
-        key = key or line:match("^([^%s#%-][^:]*):$")
+        local key, rest = property(line)
         local entry = entries[#entries]
-        if line:find("%S") and not line:find("^%s*#") then
+        if not isSkipped(line) then
             if key then
                 table.insert(entries, { key = scalar(trimmed(key)), text = value(trimmed(rest or "")) })
             elseif entry then
@@ -93,6 +101,16 @@ local function properties(lines, last)
     return entries
 end
 
+local function isFrontMatter(lines, last)
+    local index, empty = 2, true
+    while index < last and isSkipped(lines[index]) do
+        empty = empty and not lines[index]:find("%S")
+        index = index + 1
+    end
+    local first = index < last and trimmed(lines[index])
+    return first and property(first) ~= nil or not first and empty
+end
+
 function FrontMatter.last(lines)
     local result = 0
     if lines[1]:find("^%-%-%-%s*$") then
@@ -104,7 +122,7 @@ function FrontMatter.last(lines)
             index = index + 1
         end
     end
-    return result
+    return isFrontMatter(lines, result) and result or 0
 end
 
 function FrontMatter.lines(lines, last, link)
