@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: grep -qxF "    version = \"${GITHUB_REF_NAME#v}\"," gitnotes.koplugin/_meta.lua
       - run: >-
           git archive --format=zip --output=gitnotes.koplugin.zip
           --prefix=gitnotes.koplugin/ --add-file=LICENSE --prefix= HEAD gitnotes.koplugin

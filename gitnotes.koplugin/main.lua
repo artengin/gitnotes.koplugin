@@ -337,7 +337,7 @@ local function tokenState(folder)
     return TOKEN_STATES[select(2, config:token(folder)) or "found"]
 end
 
-local function showStatus(folder)
+local function showStatus(folder, version)
     local entry = entryOf(folder)
     showText(table.concat({
         T(_("Repository: %1"), entry.repository),
@@ -345,6 +345,7 @@ local function showStatus(folder)
         T(_("Notes folder: %1"), config:notesPath(folder)),
         T(_("Token file: %1"), config:tokenPath(folder)),
         tokenState(folder),
+        T(_("Plugin version: %1"), version),
     }, "\n"))
 end
 
@@ -462,7 +463,7 @@ function GitNotes:repositoryItems(folder)
             text = _("Status"),
             keep_menu_open = true,
             callback = function()
-                showStatus(folder)
+                showStatus(folder, self.version)
             end,
         },
         {
