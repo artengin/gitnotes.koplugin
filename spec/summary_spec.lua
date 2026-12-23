@@ -62,6 +62,15 @@ describe("summary stops", function()
             "GitHub answered with code 502. Try again later.",
             texts.stop({ kind = "http", status = 502 }, {}, WORK)
         )
+        assert.are.equal(
+            "GitHub answered with code 403. Try again later.",
+            texts.stop({ kind = "http", status = 403 }, { anonymous = true }, WORK)
+        )
+        assert.are.equal(
+            "GitHub answered with code 403. Try again later.\n"
+                .. "If this repeats, check the token: it needs the Contents: Read-only permission.",
+            texts.stop({ kind = "http", status = 403 }, { anonymous = false }, WORK)
+        )
         assert.are.equal("No network connection. Turn on Wi-Fi and try again.", texts.stop({ kind = "offline" }, {}))
         assert.are.equal("Synchronization stopped: strange", texts.stop({ kind = "strange" }, {}, WORK))
     end)

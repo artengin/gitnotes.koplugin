@@ -37,6 +37,7 @@ return {
     ["The repository is empty."] = "Репозиторий пуст.",
     ["The repository has moved or was renamed. Check its name."] = "Репозиторий перенесён или переименован. Проверьте его имя.",
     ["GitHub answered with code %1. Try again later."] = "GitHub ответил кодом %1. Попробуйте позже.",
+    ["If this repeats, check the token: it needs the Contents: Read-only permission."] = "Если ошибка повторяется, проверьте токен: ему нужно право Contents: Read-only.",
     ["Turn off the HTTP proxy in the KOReader network settings."] = "Отключите HTTP-прокси в сетевых настройках KOReader.",
     ["GitHub did not answer in time. Try again."] = "GitHub не ответил вовремя. Попробуйте снова.",
     ["Cannot verify the certificate of GitHub. The device date is %1: check the clock."] = "Не удалось проверить сертификат GitHub. Дата на устройстве: %1. Проверьте часы.",
