@@ -111,7 +111,7 @@ Every repository has its own token. There are two ways to give it to the plugin:
 - **On the screen.** In the menu of the repository, open **Token**, type or paste the token and tap **Save**.
 - **As a file.** Save the token in a text file named `gitnotes.<folder>.token`, where `<folder>` is the name of the repository folder, and copy it to the `settings` folder inside the KOReader folder on your device. **Status** in the menu of the repository shows the exact file name.
 
-Without a token, GitHub limits the number of requests per hour, and the limit is shared by all devices on your network. With a token there is practically no limit. So if you synchronize often or have several repositories, add a token for a public repository too.
+A public repository usually needs no token. Add one only if the plugin says that the GitHub request limit is reached.
 
 ## Usage
 
