@@ -24,7 +24,7 @@ local MAX_OWNER = 39
 local MAX_NAME = 100
 
 function GitHub.repositoryName(repository)
-    local owner, name = (repository or ""):match("^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$")
+    local owner, name = (repository or ""):match("^([A-Za-z0-9_-]+)/([A-Za-z0-9._-]+)$")
     local result
     if owner then
         name = name:gsub("%.git$", "")
