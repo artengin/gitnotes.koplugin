@@ -25,6 +25,7 @@ local BREAKS = {
 }
 local FOOTNOTE = "^ ? ? ?%[%^([^%s%]]+)%]:"
 local IMAGES = { png = true, jpg = true, jpeg = true, gif = true, webp = true, svg = true }
+local PAGED = { pdf = true, djvu = true }
 local DROPPED = {
     "[!-,./:-@[-^`{-~]",
     "\194[\160-\191]",
@@ -81,10 +82,26 @@ local function headingId(subpath, lower)
     return last and last:find("^[^%^]") and slug(lower, last)
 end
 
-local function address(from, found, id)
+local function placeOf(subpath, found, context)
+    local anchor, kind = trimmed(subpath:sub(2)), extension(found)
+    local result
+    if kind == "md" and found == context.from and context.ids[anchor] then
+        result = "#" .. anchor
+    elseif kind == "md" then
+        local id = headingId(subpath, context.lower)
+        result = id and "#" .. id
+    elseif PAGED[kind] then
+        result = anchor:match("page=(%d+)")
+    elseif anchor ~= "" then
+        result = "#" .. anchor
+    end
+    return result
+end
+
+local function address(from, found, place)
     local result = Vault.relative(from, found)
-    if id then
-        result = result .. "?pos=#" .. id
+    if place then
+        result = result .. "?pos=" .. place:gsub("<", "&lt;"):gsub(">", "&gt;")
     elseif result:find("#", 1, true) then
         result = result .. "?"
     end
@@ -109,16 +126,16 @@ local function picture(src, text)
 end
 
 local function resolved(context, found, name, subpath, embed, text, size)
-    local id = headingId(subpath, context.lower)
+    local place = found and placeOf(subpath, found, context)
     local result = text
     if found and embed and isImage(found) then
         result = picture(context.imagePrefix .. found, size)
     elseif found and context.inLink then
         result = text
-    elseif found and name == "" and id then
-        result = '<a href="#' .. id .. '">' .. text .. "</a>"
+    elseif found and name == "" and place then
+        result = '<a href="' .. attribute(place) .. '">' .. text .. "</a>"
     elseif found then
-        result = "[" .. text .. "](<" .. address(context.from, found, id) .. ">)"
+        result = "[" .. text .. "](<" .. address(context.from, found, place) .. ">)"
     end
     return result
 end
@@ -457,8 +474,8 @@ local function definition(line, context)
     if dest and titleEnd(tail, 1, "$") then
         local name, subpath = dest:match(LOCAL)
         local found = name ~= "" and context.vault:link(context.from, name)
-        local id = headingId(unescaped(subpath), context.lower)
-        result = found and head .. "<" .. address(context.from, found, id) .. ">" .. tail or line
+        local place = found and placeOf(unescaped(subpath), found, context)
+        result = found and head .. "<" .. address(context.from, found, place) .. ">" .. tail or line
     end
     return result or inline(line, context)
 end
@@ -727,6 +744,33 @@ local function footnoteList(context, ending)
     return #context.notes.bodies > 0 and table.concat(parts) or ""
 end
 
+local function outerIds(lines, codes, lower)
+    local ids = {}
+    for index, line in ipairs(lines) do
+        local start, title = heading(line)
+        if not codes[index] and start then
+            ids[slug(lower, title)] = true
+        elseif not codes[index] and isUnderlined(lines, index, not (lines[index - 1] or ""):find("%S")) then
+            ids[slug(lower, trimmed(line))] = true
+        end
+    end
+    return ids
+end
+
+local function innerHeading(line, lines, context)
+    local text = Blocks.opened(line, {})
+    local head = line:sub(1, #line - #text)
+    local start, title = heading(text)
+    local result
+    if head ~= "" and start and not head:find("     $") and not head:find("\t\t$") then
+        context.outer = context.outer or outerIds(lines, context.codes, context.lower)
+        if not context.outer[slug(context.lower, title)] then
+            result = anchored(line, #head + start, title, context)
+        end
+    end
+    return result
+end
+
 local function markdown(line, index, lines, opens, context)
     local start, title = heading(line)
     local _, depthAbove = Blocks.unquoted(lines[index - 1] or "", math.huge)
@@ -736,7 +780,7 @@ local function markdown(line, index, lines, opens, context)
     elseif result == nil and isUnderlined(lines, index, opens) then
         result = anchored(line, line:find("%S"), trimmed(line), context)
     elseif result == nil then
-        result = definition(line, context)
+        result = innerHeading(line, lines, context) or definition(line, context)
     end
     return result
 end
@@ -931,11 +975,47 @@ local function whole(lines, codes, removed, index, context)
     return line, last
 end
 
+local function addId(ids, found)
+    local id = found and found.value or ""
+    if id ~= "" then
+        ids[id] = true
+    end
+end
+
+local function idToken(line, at, ids)
+    local tag, after = Html.tag(line, at), nil
+    if line:find("^<!%-%-", at) then
+        after = line:match("%-%->()", at + 4) or #line + 1
+    elseif tag and Html.ELEMENTS[tag.name] then
+        addId(ids, tag.attributes.id)
+        addId(ids, tag.name == "a" and tag.attributes.name)
+        after = tag.to + 1
+    end
+    return nil, after
+end
+
+local ID_TOKENS = { ["\\"] = escapeToken, ["`"] = codeToken, ["<"] = idToken, ["$"] = formulaToken }
+
+local function writtenIds(lines, codes)
+    local ids, comment = {}, false
+    for index, line in ipairs(lines) do
+        if (comment or not codes[index]) and line:find("[<>]") then
+            local start = not comment and 1 or line:match("%-%->()")
+            if start then
+                scanned(line, start, "[\\`<$]", ID_TOKENS, ids)
+            end
+            comment = endsInComment(line, comment)
+        end
+    end
+    return ids
+end
+
 function Prepare.note(text, from, vault, imagePrefix, lower)
     local context = { from = from, vault = vault, imagePrefix = imagePrefix, lower = lower, seen = {} }
     local lines, codes = Blocks.lines(text)
     local front = FrontMatter.last(lines)
     lines, codes = cleaned(lines, codes, front)
+    context.codes, context.ids = codes, writtenIds(lines, codes)
     local removed
     context.notes, removed = footnotes(lines, codes, front, context)
     local parts = { front > 0 and frontMatter(lines, front, context) or "" }

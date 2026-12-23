@@ -311,6 +311,24 @@ describe("prepare.note", function()
         )
     end)
 
+    it("puts the id into a heading that starts in a list item or a quote", function()
+        assert.are.equal('- # <a id="in-list"></a>In list  \n  text', note("- # In list\n  text"))
+        assert.are.equal('> 1. ## <a id="b"></a>B ##', note("> 1. ## B ##"))
+        assert.are.equal('> # <a id="a"></a>A  \n- # <a id="a-1"></a>A', note("> # A\n- # A"))
+        assert.are.equal("- #tag  \n> <strong># A</strong>", note("- #tag\n> [!note] # A"))
+    end)
+
+    it("leaves the id to a heading outside lists and quotes when both have the same one", function()
+        assert.are.equal('> # A  \n\n# <a id="a"></a>A  \n\n<a href="#a">A</a>', note("> # A\n\n# A\n\n[[#A]]"))
+        assert.are.equal('- # A  \n\n<a id="a"></a>A  \n===', note("- # A\n\nA\n==="))
+        assert.are.equal('- # <a id="a"></a>A  \n\n```\n# A\n```', note("- # A\n\n```\n# A\n```"))
+    end)
+
+    it("gives no id to code that starts in a list item", function()
+        assert.are.equal("-     # a  \n1.      # b  \n-\t\t# c", note("-     # a\n1.      # b\n-\t\t# c"))
+        assert.are.equal('-    # <a id="a"></a>a', note("-    # a"))
+    end)
+
     it("gives an id to a one-line paragraph underlined with equal signs or dashes", function()
         assert.are.equal('<a id="goals"></a>Goals  \n===  \n', note("Goals\n===\n"))
         assert.are.equal(
@@ -355,6 +373,76 @@ describe("prepare.note", function()
         assert.are.equal("[t](<Work/Plan.md?pos=#goals-here>)", note("[t](Plan.md#Goals%20here)"))
         assert.are.equal("[t](<Work/Plan.md?pos=#été>)", note("[t](Plan.md#%C3%A9t%C3%A9)"))
         assert.are.equal("[t](<Work/Plan.md>) [t](<Work/Plan.md>)", note("[t](Plan.md#^abc) [t](Plan.md#)"))
+    end)
+
+    it("keeps the anchor of a page as written and turns the page of a document into its position", function()
+        local paths = { "Index.md", "page.html", "doc.pdf", "scan.djvu" }
+
+        assert.are.equal("[p](<page.html?pos=#Section_A>)", note("[p](page.html#Section_A)", "Index.md", paths))
+        assert.are.equal(
+            "[p](<page.html?pos=#Раздел 1>)",
+            note("[p](page.html#Раздел%201)", "Index.md", paths)
+        )
+        assert.are.equal("[p](<page.html>)", note("[p](page.html#)", "Index.md", paths))
+        assert.are.equal("[doc.pdf > page=5](<doc.pdf?pos=5>)", note("[[doc.pdf#page=5]]", "Index.md", paths))
+        assert.are.equal("[s](<scan.djvu?pos=12>)", note("[s](scan.djvu#page=12&zoom=2)", "Index.md", paths))
+        assert.are.equal("[d](<doc.pdf>)", note("[d](doc.pdf#Intro)", "Index.md", paths))
+        assert.are.equal("[a]: <doc.pdf?pos=5>", note("[a]: doc.pdf#page=5", "Index.md", paths))
+    end)
+
+    it("links an id written in the note as it is", function()
+        local anchor = '<a id="Custom_ID"></a>  \n'
+
+        assert.are.equal(anchor .. '<a href="#Custom_ID">x</a>', note('<a id="Custom_ID"></a>\n[x](#Custom_ID)'))
+        assert.are.equal(anchor .. '<a href="#Custom_ID">x</a>', note('<a id="Custom_ID"></a>\n[[#Custom_ID|x]]'))
+        assert.are.equal(anchor .. '<a href="#custom_id">x</a>', note('<a id="Custom_ID"></a>\n[x](#custom_ID)'))
+        assert.are.equal('<a name="B">b</a> <a href="#B">x</a>', note('<a name="B">b</a> [x](#B)'))
+        assert.are.equal(
+            '<a id="C" name="D"></a> <a href="#C">x</a> <a href="#D">y</a>',
+            note('<a id="C" name="D"></a> [x](#C) [y](#D)')
+        )
+        assert.are.equal('<a id="C"></a> [Index](<Index.md>)', note('<a id="C"></a> [[Index]]'))
+        assert.are.equal('<a id=""></a> [Index](<Index.md>)', note('<a id=""></a> [[Index]]'))
+        assert.are.equal('`<a id="B">` <a href="#b">x</a>', note('`<a id="B">` [x](#B)'))
+        assert.are.equal(
+            anchor .. "[x](<Index.md?pos=#Custom_ID>)",
+            note('<a id="Custom_ID"></a>\n[x](Index.md#Custom_ID)')
+        )
+    end)
+
+    it("takes only an id that stays on the page for a written one", function()
+        local paths = { "Index.md", "Work/Plan.md" }
+        local tail = '\n\n# <a id="goals"></a>Goals  \n<a href="#goals">x</a>'
+
+        for _, text in ipairs({
+            '<!-- <a id="Goals"></a> -->  ',
+            '<!-- a\n<a id="Goals"></a>\n-->  ',
+            '```\n<a id="Goals"></a>\n```',
+        }) do
+            assert.are.equal(text .. tail, note(text .. "\n\n# Goals\n[x](#Goals)"))
+        end
+        for _, tag in ipairs({
+            '$<a id="Goals">$',
+            '<Tabs id="Goals">',
+            '<input name="Goals">',
+            '\\<a id="Goals">',
+            "<a id>",
+        }) do
+            assert.is_truthy(note(tag .. "\n\n# Goals\n[x](#Goals)"):find('<a href="#goals">x</a>', 1, true), tag)
+        end
+        assert.are.equal(
+            '<a id="Goals"></a> [x](<Work/Plan.md?pos=#goals>)',
+            note('<a id="Goals"></a> [x](Work/Plan.md#Goals)', "Index.md", paths)
+        )
+    end)
+
+    it("escapes the characters of an anchor that would end the address", function()
+        local paths = { "Index.md", "page.html" }
+
+        assert.are.equal("[p](<page.html?pos=#a&lt;b&gt;c>)", note("[p](page.html#a%3Cb%3Ec)", "Index.md", paths))
+        assert.are.equal("[p](<page.html?pos=#A -&gt; B>)", note("[[page.html#A -> B|p]]", "Index.md", paths))
+        assert.are.equal("[p]: <page.html?pos=#a&gt;b>", note("[p]: page.html#a%3Eb", "Index.md", paths))
+        assert.are.equal('<a id=\'a"&b\'></a> <a href="#a&quot;&amp;b">x</a>', note("<a id='a\"&b'></a> [x](#a%22&b)"))
     end)
 
     it("links a heading of the same note with an HTML link to its id and an empty anchor to the note", function()

@@ -132,21 +132,38 @@ local function search(byName, lower, from, target)
     return found and found.path
 end
 
-local function unescape(escape)
-    local char = string.char(tonumber(escape:sub(2), 16))
-    local result = char
-    if RESERVED[char] then
-        result = escape
+local function character(escape)
+    return string.char(tonumber(escape:sub(2), 16))
+end
+
+local function unreserved(escape)
+    local char = character(escape)
+    return RESERVED[char] and escape or char
+end
+
+local function decoded(target, unescape)
+    local result
+    if not target:gsub("%%%x%x", ""):find("%", 1, true) then
+        result = trimmed(target:gsub("%%%x%x", unescape):gsub(NO_BREAK_SPACE, " "))
     end
     return result
 end
 
-local function decoded(target)
-    local result
-    if not target:gsub("%%%x%x", ""):find("%", 1, true) then
-        result = target:gsub("%%%x%x", unescape)
+local function collapsed(path)
+    local parts = {}
+    for _, segment in ipairs(segments(path)) do
+        if segment == ".." then
+            table.remove(parts)
+        elseif segment ~= "." then
+            table.insert(parts, segment)
+        end
     end
-    return result
+    return table.concat(parts, "/")
+end
+
+local function located(vault, from, path)
+    local full = startsWith(path, "/") and path:sub(2) or withSlash(dirname(from)) .. path
+    return search(vault.byName, vault.lower, from, "/" .. collapsed(full)) or vault:wiki(from, path)
 end
 
 function Vault.new(paths, lower)
@@ -172,13 +189,8 @@ function Vault:wiki(from, target)
 end
 
 function Vault:link(from, target)
-    local text = decoded(target)
-    local result
-    if text then
-        local path = trimmed(text:gsub(NO_BREAK_SPACE, " "))
-        result = search(self.byName, self.lower, from, "/" .. withSlash(dirname(from)) .. path) or self:wiki(from, path)
-    end
-    return result
+    local path = decoded(target, unreserved)
+    return path and (located(self, from, path) or located(self, from, decoded(target, character)))
 end
 
 function Vault.relative(from, to)
