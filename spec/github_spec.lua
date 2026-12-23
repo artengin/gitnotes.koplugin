@@ -180,7 +180,7 @@ describe("github.tree", function()
             "owner/..",
             "owner/.git",
             "owner/..git",
-            "own_er/notes",
+            "own.er/notes",
             "owner/no tes",
             "owner/café",
             string.rep("o", 40) .. "/notes",
@@ -833,13 +833,17 @@ describe("github errors", function()
 end)
 
 describe("github.repositoryName", function()
+    it("takes an owner with an underscore, as in the names of managed users", function()
+        assert.are.equal("mona_octo/notes", GitHub.repositoryName("mona_octo/notes"))
+    end)
+
     it("gives the name that requests use, without the .git tail", function()
         assert.are.equal("owner/notes", GitHub.repositoryName("owner/notes"))
         assert.are.equal("Owner/Notes", GitHub.repositoryName("Owner/Notes.git"))
     end)
 
     it("rejects what a request would reject", function()
-        for _, repository in ipairs({ "owner", "owner/notes/x", "owner/..", "o_wner/notes", "owner/.git", "" }) do
+        for _, repository in ipairs({ "owner", "owner/notes/x", "owner/..", "o.wner/notes", "owner/.git", "" }) do
             assert.is_nil(GitHub.repositoryName(repository), repository)
         end
         assert.is_nil(GitHub.repositoryName(nil))

@@ -89,8 +89,14 @@ function Summary.new(lang)
         end,
         empty = _("The repository is empty."),
         moved = _("The repository has moved or was renamed. Check its name."),
-        http = function(stop)
-            return T(_("GitHub answered with code %1. Try again later."), stop.status)
+        http = function(stop, summary)
+            local text = T(_("GitHub answered with code %1. Try again later."), stop.status)
+            if stop.status == 403 and not summary.anonymous then
+                text = text
+                    .. "\n"
+                    .. _("If this repeats, check the token: it needs the Contents: Read-only permission.")
+            end
+            return text
         end,
         proxy = _("Turn off the HTTP proxy in the KOReader network settings."),
         timeout = _("GitHub did not answer in time. Try again."),
