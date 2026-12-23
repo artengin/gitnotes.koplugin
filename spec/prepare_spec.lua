@@ -176,8 +176,8 @@ describe("prepare.note", function()
 
     it("does not take a line for a fence when it is indented by four spaces or its backticks go on", function()
         assert.are.equal(
-            "Text  \n    ```  \n[Plan](<Work/Plan.md>)  \n```a`b``` [Plan](<Work/Plan.md>)",
-            note("Text\n    ```\n[[Plan]]\n```a`b``` [[Plan]]")
+            "Text  \n    ```  \n[Plan](<Work/Plan.md>)  \n\n```a`b``` [Plan](<Work/Plan.md>)",
+            note("Text\n    ```\n[[Plan]]\n\n```a`b``` [[Plan]]")
         )
     end)
 
@@ -456,6 +456,51 @@ describe("prepare.note", function()
 
         assert.are.equal((text:gsub("%(a%.png%)$", "(<img/a.png>)")), note(text))
         assert.are.equal("[t\\](x)](<Work/Plan.md>)", note("[t\\](x)](Plan.md)"))
+    end)
+
+    it("leaves inline code that goes on in the next lines of its paragraph", function()
+        assert.are.equal(
+            "a `b\n[[Plan]] $x\n==c==` [Plan](<Work/Plan.md>)  \nd",
+            note("a `b\n[[Plan]] $x\n==c==` [[Plan]]\nd")
+        )
+        assert.are.equal("> - ``a\n>   [[Plan]]`` b", note("> - ``a\n>   [[Plan]]`` b"))
+        assert.are.equal("`a\nb` `c\n[[Plan]]`", note("`a\nb` `c\n[[Plan]]`"))
+        assert.are.equal("`a\r\n[[Plan]]`  \r\nb", note("`a\r\n[[Plan]]`\r\nb"))
+    end)
+
+    it("joins inline code only inside one paragraph and outside comments and formulas", function()
+        local link = "[Plan](<Work/Plan.md>)"
+
+        assert.are.equal("<b>a</b> `b\nc` " .. link .. "  \n" .. link, note("<b>a</b> `b\nc` [[Plan]]\n[[Plan]]"))
+        assert.are.equal("a `b\n<b>c</b>` " .. link, note("a `b\n<b>c</b>` [[Plan]]"))
+        assert.are.equal("a `b  \n<div>c` " .. link .. "</div>", note("a `b\n<div>c` [[Plan]]</div>"))
+        assert.are.equal(
+            "> <strong>Don`t</strong>  \n> It`s " .. link .. "  \n> b",
+            note("> [!note] Don`t\n> It`s [[Plan]]\n> b")
+        )
+        assert.are.equal('<a id="a-b"></a>a `b  \n===  \nc` ' .. link, note("a `b\n===\nc` [[Plan]]"))
+        assert.are.equal("a <!-- ` -->  \n" .. link .. " `x`", note("a <!-- ` -->\n[[Plan]] `x`"))
+        assert.are.equal(
+            "[B](https://x.y) `a\nb` " .. link .. "  \n`x`",
+            note("[![B](https://x.y/b.svg)](https://x.y) `a\nb` [[Plan]]\n`x`")
+        )
+        assert.are.equal(
+            "- a  \n  - b  \n\n    <!-- c --> `x  \n    " .. link .. " ` y",
+            note("- a\n  - b\n\n    <!-- c --> `x\n    [[Plan]] ` y")
+        )
+        assert.are.equal("``$a`b$`` c  \n" .. link .. " `x`", note("$a`b$ c\n[[Plan]] `x`"))
+    end)
+
+    it("ends inline code without closing backticks together with its paragraph", function()
+        local link = "[Plan](<Work/Plan.md>)"
+
+        assert.are.equal("a `b  \n\n" .. link .. "`", note("a `b\n\n[[Plan]]`"))
+        assert.are.equal("- a `b  \n- " .. link .. "`", note("- a `b\n- [[Plan]]`"))
+        assert.are.equal("- a `b  \n    - " .. link .. "`", note("- a `b\n    - [[Plan]]`"))
+        assert.are.equal("a `b  \n> " .. link .. "`", note("a `b\n> [[Plan]]`"))
+        assert.are.equal('# <a id="a-b"></a>a `b  \n' .. link .. "`", note("# a `b\n[[Plan]]`"))
+        assert.are.equal("a `b  \n" .. link .. "``", note("a `b\n[[Plan]]``"))
+        assert.are.equal('a `b <b class="c"\n>d</b> ' .. link, note('a `b <b class="c"\n>d</b> [[Plan]]'))
     end)
 
     it("does not take an HTML line or a link definition over dashes or equal signs for a heading", function()
@@ -924,6 +969,18 @@ describe("prepare.note formatting", function()
         )
     end)
 
+    it("does not take an opening of an HTML comment in code for a comment", function()
+        local ending = "  \n\n\n---  \n\n" .. item(1, "n") .. "  \n"
+
+        assert.are.equal("`<!--` x" .. ref(1, true) .. ending, note("`<!--` x[^1]\n\n[^1]: n"))
+        assert.are.equal("\\<!-- x" .. ref(1, true) .. ending, note("\\<!-- x[^1]\n\n[^1]: n"))
+        assert.are.equal("```\n<!--\n```\nx" .. ref(1, true) .. ending, note("```\n<!--\n```\nx[^1]\n\n[^1]: n"))
+        assert.are.equal(
+            "<!-- a\n--> `<!--` x[^1]  \n\n<!--\n[^1]: n",
+            note("<!-- a\n--> `<!--` x[^1]\n\n<!--\n[^1]: n")
+        )
+    end)
+
     it("ends a footnote before a formula block or an HTML block", function()
         assert.are.equal(
             "x" .. ref(1, true) .. "  \n\n```\n$$\na\n$$\n```\n\n---  \n\n" .. item(1, "n") .. "  \n",
@@ -965,6 +1022,33 @@ describe("prepare.note formatting", function()
             note("- a\n\t- b\n\t\t```\n\t\t- [ ] $y\n\t\t```\n")
         )
         assert.are.equal("> - a  \n>     ```\n>     $x\n>     ```", note("> - a\n>     ```\n>     $x\n>     ```"))
+    end)
+
+    it("leaves a fenced code block that starts on the line of a list marker", function()
+        assert.are.equal(
+            "1. ```sh\n   echo $HOME [[Plan]]\n   ```\n   [Plan](<Work/Plan.md>)  \n2. [Plan](<Work/Plan.md>)",
+            note("1. ```sh\n   echo $HOME [[Plan]]\n   ```\n   [[Plan]]\n2. [[Plan]]")
+        )
+        assert.are.equal(
+            "- - ~~~\n    [[Plan]]\n    ~~~\n- [Plan](<Work/Plan.md>)",
+            note("- - ~~~\n    [[Plan]]\n    ~~~\n- [[Plan]]")
+        )
+        assert.are.equal(
+            "> - ```\n>   [[Plan]]\n>   ```\n> - [Plan](<Work/Plan.md>)",
+            note("> - ```\n>   [[Plan]]\n>   ```\n> - [[Plan]]")
+        )
+    end)
+
+    it("ends a fenced code block together with its list item", function()
+        assert.are.equal(
+            "- ```\n  [[Plan]]\n\n  [[Plan]]\n- [Plan](<Work/Plan.md>)",
+            note("- ```\n  [[Plan]]\n\n  [[Plan]]\n- [[Plan]]")
+        )
+        assert.are.equal(
+            "- a  \n\n  ```\n  [[Plan]]\n\n[Plan](<Work/Plan.md>)",
+            note("- a\n\n  ```\n  [[Plan]]\n\n[[Plan]]")
+        )
+        assert.are.equal("```\na\n```\n    [[Plan]]", note("```\na\n```\n    [[Plan]]"))
     end)
 
     it("leaves a block indented by four columns past the content of a list item after an empty line", function()

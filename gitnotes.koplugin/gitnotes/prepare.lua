@@ -591,13 +591,31 @@ local function isBreak(line)
     return result
 end
 
+local function htmlBlock(line, opens, context)
+    local start, slash, name, after = line:match("^ ? ? ?()<(/?)([A-Za-z][A-Za-z0-9%-]*)()")
+    local lowered = name and name:lower()
+    local bounded = name and (line:find("^[%s>]", after) or line:find("^/>", after) or after > #line)
+    local tag = name and opens and Html.tag(line, start)
+    local result
+    if bounded and Html.RAW[lowered] and slash == "" then
+        result = "</" .. lowered .. ">"
+    elseif bounded and Html.BLOCKS[lowered] then
+        result = "blank"
+    elseif tag and Html.ELEMENTS[tag.name] and not Html.RAW[tag.name] and line:find("^%s*$", tag.to + 1) then
+        result = (tag.name ~= "img" or imageFound(tag, context)) and "blank"
+    end
+    return result
+end
+
 local function isLazy(line, code)
     return line:find("%S")
         and not isBreak(line)
         and not code
         and not line:find(FOOTNOTE)
         and not heading(line)
-        and not line:find("^ ? ? ?[>|<]")
+        and not line:find("^ ? ? ?[>|]")
+        and not line:find("^ ? ? ?<[!?]")
+        and not htmlBlock(line, false)
         and not line:find("^[ \t>]*%$%$")
         and not Blocks.isListItem(line)
 end
@@ -625,14 +643,57 @@ local function footnoteBody(lines, codes, index)
     return body, last
 end
 
+local function unfinishedAngle(line, at, _, scan)
+    local after
+    if line:find("^<!%-%-", at) then
+        local close = line:find("-->", at + 4, true)
+        scan.comment = not close
+        after = close and close + 3 or #line + 1
+    else
+        local tag, isOpen = Html.tag(line, at)
+        scan.tag = isOpen and at or nil
+        after = isOpen and #line + 1 or tag and tag.to + 1
+    end
+    return nil, after
+end
+
+local function unfinishedCode(line, at, _, scan)
+    local _, ticks = line:find("^`+", at)
+    local length = ticks - at + 1
+    local close = codeEnd(line, ticks + 1, length)
+    scan.ticks = scan.ticks or not close and length or nil
+    return nil, (close or ticks) + 1
+end
+
+local UNFINISHED_TOKENS = {
+    ["\\"] = escapeToken,
+    ["`"] = unfinishedCode,
+    ["<"] = unfinishedAngle,
+    ["$"] = formulaToken,
+}
+
+local function unfinished(line)
+    local result = {}
+    if line:find("[<`]") then
+        result = scanned(line, 1, "[\\`<$]", UNFINISHED_TOKENS)
+    end
+    return result
+end
+
+local function endsInComment(line, isComment)
+    local start = not isComment and 1 or line:match("%-%->()")
+    return not start or line:find("<!--", start, true) and unfinished(line:sub(start)).comment
+end
+
 local function footnotes(lines, codes, front, context)
     local definitions, removed, comment = {}, {}, false
     local index = front + 1
     while index <= #lines do
         local line, last = lines[index], index
         local label = not codes[index] and not comment and line:match(FOOTNOTE)
-        local opened = not comment and line:find("<!--", 1, true)
-        comment = (comment or opened) and not line:find("-->", opened or 1, true)
+        if comment or not codes[index] then
+            comment = endsInComment(line, comment)
+        end
         if label then
             local body
             body, last = footnoteBody(lines, codes, index)
@@ -664,38 +725,6 @@ local function footnoteList(context, ending)
         end
     end
     return #context.notes.bodies > 0 and table.concat(parts) or ""
-end
-
-local function tagToken(line, at, _, scan)
-    local tag, unfinished = Html.tag(line, at)
-    scan.pending = unfinished and at or nil
-    return nil, unfinished and #line + 1 or tag and tag.to + 1
-end
-
-local TAG_TOKENS = { ["\\"] = escapeToken, ["`"] = codeToken, ["<"] = tagToken }
-
-local function pendingTag(line)
-    local result
-    if line:find("<", 1, true) then
-        result = scanned(line, 1, "[\\`<]", TAG_TOKENS).pending
-    end
-    return result
-end
-
-local function htmlBlock(line, opens, context)
-    local start, slash, name, after = line:match("^ ? ? ?()<(/?)([A-Za-z][A-Za-z0-9%-]*)()")
-    local lowered = name and name:lower()
-    local bounded = name and (line:find("^[%s>]", after) or line:find("^/>", after) or after > #line)
-    local tag = name and opens and Html.tag(line, start)
-    local result
-    if bounded and Html.RAW[lowered] and slash == "" then
-        result = "</" .. lowered .. ">"
-    elseif bounded and Html.BLOCKS[lowered] then
-        result = "blank"
-    elseif tag and Html.ELEMENTS[tag.name] and not Html.RAW[tag.name] and line:find("^%s*$", tag.to + 1) then
-        result = (tag.name ~= "img" or imageFound(tag, context)) and "blank"
-    end
-    return result
 end
 
 local function markdown(line, index, lines, opens, context)
@@ -852,17 +881,52 @@ local function formatted(line, index, lines, front, context)
     return context.comment and result or broken(result)
 end
 
-local function withTag(lines, codes, removed, index, context)
-    local line, last = lines[index], index
-    local start = not context.comment and pendingTag(line) or nil
-    local joined, next, tag, unfinished = line, index, nil, start ~= nil
-    while unfinished and (lines[next + 1] or ""):find("%S") and not codes[next + 1] and not removed[next + 1] do
+local function withTag(line, lines, codes, removed, last, start)
+    local joined, next, tag, isOpen = line, last, nil, true
+    while isOpen and (lines[next + 1] or ""):find("%S") and not codes[next + 1] and not removed[next + 1] do
         next = next + 1
         joined = joined .. lines[next]
-        tag, unfinished = Html.tag(joined, start)
+        tag, isOpen = Html.tag(joined, start)
     end
     if tag and Html.ELEMENTS[tag.name] then
         line, last = joined, next
+    end
+    return line, last
+end
+
+local function continues(content, code)
+    local text = content:match("^[ \t]*(.*)$")
+    return isLazy(text, code) and not text:find("^=+%s*$")
+end
+
+local function withCode(line, lines, codes, last, ticks)
+    local _, depth = Blocks.unquoted(line, math.huge)
+    local text = Blocks.opened(line, {})
+    local next, close = last, nil
+    local follows = continues(text, false) and not text:find("^%[![^%[]")
+    while follows and not close do
+        next = next + 1
+        local content = Blocks.unquoted(lines[next] or "", depth)
+        follows = continues(content, codes[next])
+        close = follows and codeEnd(content, 1, ticks)
+    end
+    if close then
+        line, last = line .. table.concat(lines, "", last + 1, next), next
+    end
+    return line, last
+end
+
+local function whole(lines, codes, removed, index, context)
+    local line, last, previous = lines[index], index, nil
+    while not context.comment and last ~= previous do
+        previous = last
+        local scan = unfinished(line)
+        if scan.ticks and not context.html then
+            line, last = withCode(line, lines, codes, last, scan.ticks)
+        end
+        if scan.tag and last == previous then
+            line, last = withTag(line, lines, codes, removed, last, scan.tag)
+        end
     end
     return line, last
 end
@@ -892,7 +956,7 @@ function Prepare.note(text, from, vault, imagePrefix, lower)
             last = closing
             line = mathBlock(lines, index, last)
         elseif not codes[index] then
-            line, last = withTag(lines, codes, removed, index, context)
+            line, last = whole(lines, codes, removed, index, context)
             line = formatted(line, index, lines, front, context)
         end
         table.insert(parts, line)

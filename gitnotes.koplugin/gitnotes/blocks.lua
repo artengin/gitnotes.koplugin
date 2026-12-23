@@ -98,13 +98,26 @@ local function indentedCode(content, indent, state)
     return result
 end
 
+local function itemFence(content)
+    local text, base = content, 0
+    local column, rest
+    if content:find("```", 1, true) or content:find("~~~", 1, true) then
+        column, rest = itemColumn(text)
+    end
+    while column and columns(text:sub(1, #text - #rest)) == column do
+        text, base = rest, base + column
+        column, rest = itemColumn(text)
+    end
+    return base > 0 and opening(text), base
+end
+
 local function isCode(line, state)
     local code = false
     if state.fence then
         local content, depth = Blocks.unquoted(line, state.fence.depth)
-        code = depth == state.fence.depth
+        code = depth == state.fence.depth and outdented(content, state.fence.base) ~= nil
         if not code or closes(content, state.fence) then
-            state.fence = nil
+            state.fence, state.blank = nil, true
         end
     end
     if not code then
@@ -121,6 +134,11 @@ local function isCode(line, state)
             code = true
         else
             code = indentedCode(content, indent, state)
+            local inner, column = itemFence(content)
+            if inner and not code then
+                state.fence = { run = inner, depth = depth, base = column }
+                code = true
+            end
         end
     end
     return code
