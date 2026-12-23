@@ -1,11 +1,21 @@
 local Blocks = {}
 
+local QUOTE = 0
+
 local function columns(text)
     local result = 0
     for char in text:gmatch(".") do
         result = char == "\t" and result + 4 - result % 4 or result + 1
     end
     return result
+end
+
+local function indentOf(content)
+    return columns(content:match("^[ \t]*"))
+end
+
+local function quoted(content)
+    return content:match("^ ? ? ?> ?(.*)$")
 end
 
 local function opening(content)
@@ -31,7 +41,40 @@ local function itemColumn(content)
         local width = columns(lead .. marker .. gap) - start
         result = start + ((empty or width > 4) and 1 or width)
     end
-    return result
+    return result, rest
+end
+
+local function marker(content)
+    local quote, column, rest
+    if content:find("^[ \t]*[-*+>%d]") then
+        quote = quoted(content)
+        column, rest = itemColumn(content)
+    end
+    return quote and QUOTE or column, quote or rest
+end
+
+local function outdented(content, column)
+    local rest
+    if not content:find("%S") then
+        rest = content
+    elseif indentOf(content) >= column then
+        local at = 1
+        while columns(content:sub(1, at - 1)) < column do
+            at = at + 1
+        end
+        rest = content:sub(at)
+    end
+    return rest
+end
+
+local function continued(content, container)
+    local rest
+    if container == QUOTE then
+        rest = quoted(content)
+    else
+        rest = outdented(content, container)
+    end
+    return rest
 end
 
 local function closeItems(items, indent)
@@ -69,7 +112,7 @@ local function isCode(line, state)
         if depth ~= state.depth then
             state.items, state.depth = {}, depth
         end
-        local indent = columns(content:match("^[ \t]*"))
+        local indent = indentOf(content)
         local base = state.items[#state.items] or 0
         local run = indent <= base + 3 and opening(content)
         if run then
@@ -85,12 +128,37 @@ end
 
 function Blocks.unquoted(line, limit)
     local content, depth = line, 0
-    local rest = content:match("^ ? ? ?> ?(.*)$")
+    local rest = quoted(content)
     while rest and depth < limit do
         content, depth = rest, depth + 1
-        rest = content:match("^ ? ? ?> ?(.*)$")
+        rest = quoted(content)
     end
     return content, depth
+end
+
+function Blocks.inside(line, containers)
+    local content, count = line, 0
+    local rest = containers[1] and continued(content, containers[1])
+    while rest do
+        content, count = rest, count + 1
+        rest = containers[count + 1] and continued(content, containers[count + 1])
+    end
+    return content, count
+end
+
+function Blocks.opened(line, containers)
+    local content = line
+    local container, rest = marker(content)
+    while container do
+        table.insert(containers, container)
+        content = rest
+        container, rest = marker(content)
+    end
+    return content
+end
+
+function Blocks.isItem(container)
+    return container ~= nil and container ~= QUOTE
 end
 
 function Blocks.isListItem(content)
