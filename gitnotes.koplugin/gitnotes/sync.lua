@@ -55,6 +55,10 @@ local function blobSha(sync, path)
     return result
 end
 
+local function isEmpty(fs, path)
+    return fs.size(path) == 0
+end
+
 local function record(current, path, sha, lfs)
     current.files[path] = sha
     current.lfs[path] = lfs or nil
@@ -123,7 +127,7 @@ local function delete(sync, job, path)
         forget(current, path)
     else
         local present = fs.mode(full) == "file"
-        if present and blobSha(sync, full) ~= current.files[path] then
+        if present and not isEmpty(fs, full) and blobSha(sync, full) ~= current.files[path] then
             table.insert(summary.modified, path)
         elseif removed(sync, job, path, present) then
             forget(current, path)
@@ -159,17 +163,25 @@ local function relocate(sync, job, move, later)
     local fs, entry = sync.fs, move.entry
     local from, to = job.notes .. "/" .. move.from, job.notes .. "/" .. entry.path
     local caseOnly = sync.lower(move.from) == sync.lower(entry.path)
-    local movable = fs.mode(from) == "file" and (caseOnly or fs.mode(to) == nil) and blobSha(sync, from) == entry.sha
-    if movable then
+    local movable = fs.mode(from) == "file" and (caseOnly or fs.mode(to) == nil)
+    local damaged = movable and entry.size > 0 and isEmpty(fs, from)
+    if movable and (damaged or blobSha(sync, from) == entry.sha) then
         local middle = caseOnly and dirname(from) .. "/.gitnotes-" .. entry.sha .. extension(entry.path) or nil
-        job.done = job.done + 2
-        if renamed(sync, from, to, middle) then
+        local moved = renamed(sync, from, to, middle)
+        if moved then
             dropCopy(sync, move.from)
             prune(fs, job.notes, dirname(move.from))
             forget(job.current, move.from)
             record(job.current, entry.path, entry.sha)
+        end
+        if moved and damaged then
+            job.done = job.done + 1
+            table.insert(later, entry)
+        elseif moved then
+            job.done = job.done + 2
             job.summary.moved = job.summary.moved + 1
         else
+            job.done = job.done + 2
             table.insert(job.summary.failed, entry.path)
         end
     else
@@ -197,7 +209,7 @@ local function settled(sync, job, entry, existing, temporary)
             table.insert(summary.undeleted, entry.path)
         end
     else
-        placed = fs.makePath(dirname(full)) and fs.rename(temporary, full)
+        placed = fs.makePath(dirname(full)) and fs.flush(temporary) and fs.rename(temporary, full)
         if placed then
             record(job.current, entry.path, entry.sha)
             summary.downloaded = summary.downloaded + 1
@@ -250,7 +262,7 @@ local function download(sync, job, entry, fetch)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
         record(current, entry.path, entry.sha)
-    elseif existing and known and existing ~= known then
+    elseif existing and known and existing ~= known and not isEmpty(fs, full) then
         table.insert(job.summary.modified, entry.path)
     else
         stop, missed = fetch(sync, job, entry, existing)
@@ -421,8 +433,9 @@ local function apply(sync, job, selected)
     for path in pairs(current.files) do
         job.lowered[sync.lower(path)] = path
     end
-    local plan = Plan.build(selected, manifest, current, function(path)
-        return current.lfs[path] or fs.mode(job.notes .. "/" .. path) == "file"
+    local plan = Plan.build(selected, manifest, current, function(entry)
+        local full = job.notes .. "/" .. entry.path
+        return current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full))
     end)
     local stop
     if

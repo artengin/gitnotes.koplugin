@@ -60,6 +60,7 @@ local function newWorld(setup)
         aliases = {},
         events = {},
         opened = {},
+        unflushed = {},
         progress = {},
         megabytes = {},
         confirms = {},
@@ -237,6 +238,7 @@ local function newWorld(setup)
                     w.files[target] = nil
                 end
                 w.files[to] = content
+                w.unflushed[from], w.unflushed[to] = nil, w.unflushed[from]
             end
             if ok then
                 err = nil
@@ -256,6 +258,11 @@ local function newWorld(setup)
                 w.dirs[name] = nil
             end
             return ok or nil, (not ok) and "Directory not empty" or nil
+        end,
+        flush = function(path)
+            step("flush " .. path)
+            w.unflushed[path] = nil
+            return true
         end,
         writeFile = function(path, content)
             step("write " .. path)
@@ -277,6 +284,14 @@ local function newWorld(setup)
             end
         end,
     }
+
+    function w.losePower()
+        for path in pairs(w.unflushed) do
+            if w.read(path) then
+                w.put(path, "")
+            end
+        end
+    end
 
     w.sha1 = function()
         local parts = {}
@@ -313,6 +328,7 @@ local function newWorld(setup)
         step("blob " .. sha .. " " .. path)
         local err = w.github.errors[sha]
         written(path, err and "error body" or w.github.blobs[sha])
+        w.unflushed[path] = true
         return (not err) or nil, err
     end
 
@@ -343,6 +359,7 @@ local function newWorld(setup)
             local item = w.archive[reader.at]
             assert(item and item.path == name, name)
             local ok = not item.broken and written(dest, item.content)
+            w.unflushed[dest] = true
             return ok or false
         end
         function reader.close()
@@ -663,6 +680,7 @@ describe("sync downloads", function()
             w.events,
             "blob " .. note.sha .. " " .. temporary,
             "makePath " .. NOTES .. "/Work",
+            "flush " .. temporary,
             "rename " .. temporary .. " " .. NOTES .. "/Work/Plan.md"
         )
         assert.are.same({
@@ -728,6 +746,52 @@ describe("sync downloads", function()
         assert.are.equal("edited on the reader", w.read(NOTES .. "/Note.md"))
         assert.are.equal(old, w.manifest().files["Note.md"])
         assert.is_nil(w.github.calls[2])
+    end)
+
+    it("does not download files that are empty in the repository again", function()
+        local w = newWorld()
+        local entries = {}
+        for index = 1, 20 do
+            table.insert(entries, w.entry("N" .. index .. ".md", ""))
+        end
+        w.tree(entries)
+        w.sync()
+        w.github.calls = {}
+
+        assert.are.same(summary({ anonymous = true }), w.sync())
+        assert.are.equal(1, #w.github.calls)
+    end)
+
+    it("downloads again a file of the manifest that became empty", function()
+        local w = newWorld()
+        w.tree({ w.entry("Note.md", "text"), w.entry("Empty.md", "") })
+        w.sync()
+        w.put(NOTES .. "/Note.sdr", "bookmarks")
+        w.put(NOTES .. "/Note.md", "")
+
+        assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
+        assert.are.equal("text", w.read(NOTES .. "/Note.md"))
+        assert.are.equal("bookmarks", w.read(NOTES .. "/Note.sdr"))
+
+        w.put(NOTES .. "/Note.md", "")
+        w.tree({ w.entry("Note.md", "new text"), w.entry("Empty.md", "") })
+
+        assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
+        assert.are.equal("new text", w.read(NOTES .. "/Note.md"))
+    end)
+
+    it("does not place a file it cannot flush to the disk", function()
+        local w = newWorld()
+        local bad = w.entry("Bad.md", "bad")
+        w.tree({ bad, w.entry("Good.md", "good") })
+        w.refuse("flush", "Input/output error", function(path)
+            return path:find(bad.sha, 1, true) ~= nil
+        end)
+
+        assert.are.same(summary({ anonymous = true, downloaded = 1, failed = { "Bad.md" } }), w.sync())
+        assert.is_nil(w.read(NOTES .. "/Bad.md"))
+        assert.is_nil(w.read(NOTES .. "/.gitnotes-" .. bad.sha .. ".tmp"))
+        assert.is_nil(w.manifest().files["Bad.md"])
     end)
 
     it("checks the new SHA before the manifest SHA, so its own file left by a break is no change", function()
@@ -966,6 +1030,17 @@ describe("sync deletions", function()
         assert.is_nil(indexOf(w.events, "meta deleted " .. NOTES .. "/Old.md"))
     end)
 
+    it("deletes a file that became empty", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Old.md", "")
+        w.put(NOTES .. "/Keep.md", "keep")
+        w.saveManifest({ ["Old.md"] = gitSha("old"), ["Keep.md"] = gitSha("keep") })
+        w.tree({ w.entry("Keep.md", "keep") })
+
+        assert.are.same(summary({ anonymous = true, deleted = 1 }), w.sync())
+        assert.is_nil(w.read(NOTES .. "/Old.md"))
+    end)
+
     it("never touches a manifest path that leaves the notes folder", function()
         local w = newWorld()
         w.put("/secret.md", "secret")
@@ -1056,6 +1131,56 @@ describe("sync renames", function()
         assert.are.equal("bookmarks", w.read(NOTES .. "/Old.sdr"))
         assert.is_nil(indexOf(w.events, "rename " .. NOTES .. "/Old.md " .. NOTES .. "/Sub/Old.md"))
         assert.are.equal(gitSha("note"), w.manifest().files["Old.md"])
+    end)
+
+    it("moves the bookmarks of a file that became empty and downloads it at the new path", function()
+        for _, path in ipairs({ "Sub/Note.md", "note.md" }) do
+            local w = newWorld()
+            w.put(NOTES .. "/Note.md", "")
+            w.put(NOTES .. "/Note.sdr", "bookmarks")
+            w.saveManifest({ ["Note.md"] = gitSha("text") })
+            w.tree({ w.entry(path, "text") })
+            w.github.errors[gitSha("text")] = { kind = "http", status = 502 }
+
+            assert.are.same(summary({ anonymous = true, failed = { path } }), w.sync())
+            assert.are.equal("bookmarks", w.read(sidecar(NOTES .. "/" .. path)))
+            assert.is_nil(w.read(NOTES .. "/Note.md"))
+
+            w.github.errors = {}
+
+            assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
+            assert.are.equal("text", w.read(NOTES .. "/" .. path))
+            assert.are.equal("bookmarks", w.read(sidecar(NOTES .. "/" .. path)))
+            assert.are.same({ [path] = gitSha("text") }, w.manifest().files)
+        end
+    end)
+
+    it("moves the bookmarks again when the file moves once more before it is downloaded", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Note.md", "")
+        w.put(NOTES .. "/Note.sdr", "bookmarks")
+        w.saveManifest({ ["Note.md"] = gitSha("text") })
+        w.tree({ w.entry("Sub/Note.md", "text") })
+        w.github.errors[gitSha("text")] = { kind = "http", status = 502 }
+        w.sync()
+        w.github.errors = {}
+        w.tree({ w.entry("New/Note.md", "text") })
+
+        assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
+        assert.are.equal("text", w.read(NOTES .. "/New/Note.md"))
+        assert.are.equal("bookmarks", w.read(NOTES .. "/New/Note.sdr"))
+        assert.is_nil(w.read(NOTES .. "/Sub/Note.md"))
+    end)
+
+    it("counts a moved empty file once in the progress", function()
+        local w = newWorld()
+        w.put(NOTES .. "/Note.md", "")
+        w.saveManifest({ ["Note.md"] = gitSha("text") })
+        w.tree({ w.entry("Sub/Note.md", "text"), w.entry("Z.md", "z") })
+
+        w.sync()
+
+        assert.are.same({ { 1, 3 }, { 2, 3 }, { 3, 3 } }, w.progress)
     end)
 
     it("pairs each deleted path with at most one new path, both in path order", function()
@@ -1893,6 +2018,7 @@ describe("sync after a break", function()
             crashed = not pcall(w.sync)
             local event = w.events[#w.events]
             w.crashAt = nil
+            w.losePower()
             local again = w.sync()
             assert.are.same({ "Edited.md" }, again.modified, "break at step " .. k)
             assert.is_nil(again.stop, "break at step " .. k)

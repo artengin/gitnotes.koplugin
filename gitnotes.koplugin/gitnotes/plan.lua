@@ -21,7 +21,7 @@ function Plan.build(entries, manifest, source, exists)
     local actions, downloads, listed = {}, {}, {}
     for _, entry in ipairs(entries) do
         listed[entry.path] = true
-        if files[entry.path] ~= entry.sha or not exists(entry.path) then
+        if files[entry.path] ~= entry.sha or not exists(entry) then
             table.insert(downloads, { kind = "download", entry = entry })
         end
     end

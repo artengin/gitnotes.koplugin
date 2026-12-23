@@ -59,8 +59,8 @@ describe("plan.build", function()
 
     it("downloads a file again when its local copy is gone", function()
         local note, picture = entry("Note.md", "aaaa"), entry("img/diagram.png", "bbbb")
-        local function onDisk(path)
-            return path == "img/diagram.png"
+        local function onDisk(file)
+            return file.path == "img/diagram.png"
         end
 
         assert.are.same(
