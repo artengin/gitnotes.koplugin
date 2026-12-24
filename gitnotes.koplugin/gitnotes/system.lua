@@ -85,6 +85,9 @@ return {
         local time = require("ui/time")
         return time.to_s(time.monotonic())
     end,
+    today = function()
+        return os.date("%Y-%m-%d")
+    end,
     pid = function()
         return tonumber(ffi.C.getpid())
     end,

@@ -1,3 +1,4 @@
+local ButtonDialog = require("ui/widget/buttondialog")
 local ConfirmBox = require("ui/widget/confirmbox")
 local CreDocument = require("document/credocument")
 local DataStorage = require("datastorage")
@@ -62,6 +63,8 @@ local CREATE_REFUSALS = {
 }
 local DELETE_QUESTION =
     _("Delete %1 with its bookmarks and highlights? If it is on GitHub, the next synchronization will delete it there.")
+local CONFLICT_QUESTION = _("%1 is different on the reader and on GitHub. Which version should stay?")
+local REPLACE_QUESTION = _("Replace %1 with the version from GitHub? The changes made on the reader will be lost.")
 local WITHOUT_SIZE_QUESTION = true
 local ADD_REPOSITORY = _("Add a repository first.")
 local EMPTY_NOTE = _("An empty note is not sent. If it is on GitHub, the next synchronization will bring it back.")
@@ -188,6 +191,45 @@ local function repositoryOf(entry)
     }
 end
 
+local function askVersion(question)
+    local routine = coroutine.running()
+    local dialog
+    local function answering(answer)
+        return function()
+            UIManager:close(dialog)
+            coroutine.resume(routine, answer)
+        end
+    end
+    dialog = ButtonDialog:new({
+        title = question,
+        buttons = {
+            {
+                { text = _("Mine"), callback = answering("mine") },
+                { text = _("From GitHub"), callback = answering("theirs") },
+            },
+            {
+                { text = _("Keep both"), callback = answering("both") },
+                { text = _("Later"), callback = answering() },
+            },
+        },
+        tap_close_callback = answering(),
+    })
+    Trapper:clear()
+    UIManager:show(dialog)
+    Device.input:inhibitInputUntil(true)
+    return coroutine.yield()
+end
+
+local function chooseVersion(repository, path)
+    local question = repository .. "\n" .. T(CONFLICT_QUESTION, path)
+    local warning = repository .. "\n" .. T(REPLACE_QUESTION, path)
+    local answer
+    repeat
+        answer = askVersion(question)
+    until answer ~= "theirs" or Trapper:confirm(warning, _("Cancel"), _("Replace"))
+    return answer
+end
+
 local function synchronize(entries)
     Trapper:setPausedText(_("Stop synchronization?"), _("Stop"), _("Continue"))
     Trapper:info(_("Synchronizing…"))
@@ -220,6 +262,14 @@ local function synchronize(entries)
         sending = function(n, m)
             return Trapper:info(current .. "\n" .. T(_("Sending changes: %1 of %2"), n, m))
         end,
+        choose = function(path)
+            PluginShare.pause_auto_suspend = paused
+            local answer = chooseVersion(current, path)
+            PluginShare.pause_auto_suspend = true
+            Trapper:info(current .. "\n" .. _("Synchronizing…"))
+            return answer
+        end,
+        today = System.today,
         downloading = function(megabytes)
             Trapper:info(current .. "\n" .. T(_("Downloading the archive: %1 MB"), megabytes), true, true)
         end,

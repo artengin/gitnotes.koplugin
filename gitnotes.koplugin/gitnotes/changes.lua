@@ -69,6 +69,10 @@ function Changes.deleted(change, base, commit)
     return result
 end
 
+function Changes.restored(change)
+    return changed(change, "restore")
+end
+
 function Changes.path(path, files, changes, lower)
     local exact = (files[path] or changes[path]) and path
     return exact or alike(files, path, lower) or alike(changes, path, lower) or path
