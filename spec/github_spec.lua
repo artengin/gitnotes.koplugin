@@ -77,7 +77,7 @@ local function harness(responses)
         decode = decode,
         encode = function(value)
             table.insert(state.encoded, value)
-            return "json of " .. value.message
+            return "json of " .. (value.message or value.commit_message or "tree")
         end,
         base64 = function(text)
             return "base64 of " .. text
@@ -1025,6 +1025,141 @@ describe("github writes", function()
 
         assert.are.same({ nil, { kind = "repository" } }, { github:put("owner", "main", "A.md", "a", nil, TOKEN) })
         assert.are.same({ nil, { kind = "branch" } }, { github:delete("owner/notes", "", "A.md", "aaaa", TOKEN) })
+        assert.are.equal(0, #state.params)
+    end)
+end)
+
+describe("github.merge", function()
+    local MERGED = "89abcdef0123456789abcdef0123456789abcdef"
+    local MINE = { text = "mine", base = "aaaa", commit = COMMIT, mode = "100755" }
+
+    local function answer(code, json, headers)
+        return { result = 1, code = code, headers = headers or {}, body = "{}", json = json }
+    end
+
+    local function answers(replaced)
+        local list = {
+            answer(200, { sha = "aaaa" }),
+            answer(200, { status = "ahead" }),
+            answer(201, { sha = "tree" }),
+            answer(201, { sha = "mine" }),
+            answer(201, { sha = MERGED }),
+        }
+        for index, response in pairs(replaced or {}) do
+            list[index] = response
+        end
+        return list
+    end
+
+    local function merge(replaced)
+        local github, state = harness(answers(replaced))
+        local result, err = github:merge("owner/notes", "main", "Work/Plan.md", MINE, TOKEN)
+        return result, err, #state.params
+    end
+
+    it("puts the text on top of the commit it was made from and merges it into the branch", function()
+        local github, state = harness(answers())
+
+        local result, err = github:merge("owner/notes.git", "fix/#1", "Work/My plan.md", MINE, TOKEN)
+
+        assert.is_nil(err)
+        assert.are.same({ commit = MERGED }, result)
+        local requests = {}
+        for _, params in ipairs(state.params) do
+            assert.are.equal("Bearer " .. TOKEN, params.headers.authorization)
+            table.insert(requests, (params.method or "GET") .. " " .. params.url)
+        end
+        local api = "https://api.github.com/repos/owner/notes/"
+        assert.are.same({
+            "GET " .. api .. "contents/Work/My%20plan.md?ref=" .. COMMIT,
+            "GET " .. api .. "compare/" .. COMMIT .. "...fix/%231?per_page=1&page=2",
+            "POST " .. api .. "git/trees",
+            "POST " .. api .. "git/commits",
+            "POST " .. api .. "merges",
+        }, requests)
+        assert.are.same({
+            {
+                base_tree = COMMIT,
+                tree = { { path = "Work/My plan.md", mode = "100755", type = "blob", content = "mine" } },
+            },
+            { message = "Update Work/My plan.md", tree = "tree", parents = { COMMIT } },
+            { base = "fix/#1", head = "mine", commit_message = "Merge Work/My plan.md" },
+        }, state.encoded)
+    end)
+
+    it("takes an answer without a text for success", function()
+        assert.are.same({}, (merge({ [5] = answer(204) })))
+    end)
+
+    it("does not write when the note at the commit is not the one the text was made from", function()
+        for _, response in ipairs({
+            answer(200, { sha = "bbbb" }),
+            answer(200, { { sha = "aaaa" } }),
+            answer(200, NULL),
+            answer(404, { message = "Not Found" }),
+        }) do
+            local result, err, requests = merge({ response })
+
+            assert.is_nil(result)
+            assert.are.same({ kind = "conflict" }, err)
+            assert.are.equal(1, requests)
+        end
+    end)
+
+    it("does not write when the commit is no longer in the history of the branch", function()
+        for _, response in ipairs({
+            answer(200, { status = "diverged" }),
+            answer(200, { status = "behind" }),
+            answer(200, NULL),
+            answer(404, { message = "Not Found" }),
+        }) do
+            local result, err, requests = merge({ [2] = response })
+
+            assert.is_nil(result)
+            assert.are.same({ kind = "conflict" }, err)
+            assert.are.equal(2, requests)
+        end
+        assert.are.same({ commit = MERGED }, (merge({ [2] = answer(200, { status = "identical" }) })))
+    end)
+
+    it("reports a conflict when GitHub does not take the text or cannot merge it", function()
+        for step = 3, 5 do
+            for _, code in ipairs({ 400, 409, 422 }) do
+                local result, err, requests = merge({ [step] = answer(code, { message = "Merge conflict" }) })
+
+                assert.is_nil(result)
+                assert.are.same({ kind = "conflict" }, err)
+                assert.are.equal(step, requests)
+            end
+        end
+    end)
+
+    it("stops at the failed request and names the failure", function()
+        for step = 1, 5 do
+            for _, case in ipairs({
+                { answer(401), { kind = "auth" } },
+                { answer(403, { message = "No access" }), { kind = "denied", detail = "No access" } },
+                { answer(403, {}, { ["retry-after"] = "60" }), { kind = "rate_limit" } },
+                { answer(502, { message = "Oops" }), { kind = "refused", detail = "Oops" } },
+                { { code = "wantread" }, { kind = "timeout" } },
+                { { result = 1, code = 200, body = "", throw = "boom" }, { kind = "response" } },
+            }) do
+                local result, err, requests = merge({ [step] = case[1] })
+
+                assert.is_nil(result)
+                assert.are.same(case[2], err)
+                assert.are.equal(step, requests)
+            end
+        end
+        local _, err = merge({ [3] = answer(404, { message = "Not Found" }) })
+        assert.are.same({ kind = "denied", detail = "Not Found" }, err)
+    end)
+
+    it("sends nothing to a repository or a branch without a name", function()
+        local github, state = harness({})
+
+        assert.are.same({ nil, { kind = "repository" } }, { github:merge("owner", "main", "A.md", MINE, TOKEN) })
+        assert.are.same({ nil, { kind = "branch" } }, { github:merge("owner/notes", "", "A.md", MINE, TOKEN) })
         assert.are.equal(0, #state.params)
     end)
 end)

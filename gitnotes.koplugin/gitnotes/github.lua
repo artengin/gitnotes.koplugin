@@ -15,6 +15,8 @@ local BLOB_TYPE = "application/vnd.github.raw+json"
 local CODELOAD = "https://codeload.github.com/"
 local RAW = "https://raw.githubusercontent.com/"
 local COMMIT = "^" .. ("%x"):rep(40) .. "$"
+local STATUS_ONLY = "?per_page=1&page=2"
+local WRITTEN = { [200] = true, [201] = true, [204] = true }
 
 local BLOCK_TIMEOUT = 15
 local TOTAL_TIMEOUT = -1
@@ -284,7 +286,7 @@ end
 
 local function writeError(code, headers, message)
     local text = type(message) == "string" and message or "HTTP " .. code
-    local err = statusError(code, headers, code == 201 and 201 or 200)
+    local err = statusError(code, headers, WRITTEN[code] and code or 200)
     if code == 403 and text:lower():find("rate limit", 1, true) then
         err = { kind = "rate_limit" }
     elseif err and (err.kind == "not_found" or code == 403 and err.kind == "http") then
@@ -295,9 +297,24 @@ local function writeError(code, headers, message)
     return err
 end
 
+local function call(github, method, url, token, body)
+    local chunks = {}
+    local request = params(url, TREE_TYPE, token, collector(chunks))
+    request.method = method
+    if body then
+        local text = github.encode(body)
+        request.source = once(text)
+        request.headers["content-type"] = JSON_TYPE
+        request.headers["content-length"] = #text
+    end
+    local code, headers, err = exchanged(github, request)
+    local data = not err and github.decode(table.concat(chunks))
+    data = type(data) == "table" and data or {}
+    return data, err or writeError(code, headers, data.message), code
+end
+
 local function commitOf(data)
-    local commit = type(data) == "table" and data.commit
-    local sha = type(commit) == "table" and commit.sha
+    local sha = type(data) == "table" and data.sha
     return type(sha) == "string" and sha:match(COMMIT) or nil
 end
 
@@ -305,19 +322,47 @@ local function write(github, method, repository, path, token, body)
     local name, err = source(repository, body.branch)
     local result
     if not err then
-        local chunks, text = {}, github.encode(body)
-        local request = params(API .. name .. "/contents/" .. escaped(path), TREE_TYPE, token, collector(chunks))
-        request.method = method
-        request.source = once(text)
-        request.headers["content-type"] = JSON_TYPE
-        request.headers["content-length"] = #text
-        local code, headers
-        code, headers, err = exchanged(github, request)
-        local data = not err and github.decode(table.concat(chunks))
-        err = err or writeError(code, headers, type(data) == "table" and data.message)
-        result = not err and { commit = commitOf(data) } or nil
+        local data
+        data, err = call(github, method, API .. name .. "/contents/" .. escaped(path), token, body)
+        result = not err and { commit = commitOf(data.commit) } or nil
     end
     return result, err
+end
+
+local function merge(github, repository, branch, path, note, token)
+    local name, err = source(repository, branch)
+    local function step(method, address, body)
+        local data, code = {}, nil
+        if not err then
+            data, err, code = call(github, method, API .. name .. address, token, body)
+        end
+        if err and code and (err.kind == "refused" and code < 500 or method == "GET" and code == 404) then
+            err = { kind = "conflict" }
+        end
+        return data
+    end
+    local function expect(isExpected)
+        err = err or not isExpected and { kind = "conflict" } or nil
+    end
+    local file = step("GET", "/contents/" .. escaped(path) .. "?ref=" .. note.commit)
+    expect(file.sha == note.base)
+    local range = step("GET", "/compare/" .. note.commit .. "..." .. escaped(branch or "") .. STATUS_ONLY)
+    expect(range.status == "ahead" or range.status == "identical")
+    local tree = step("POST", "/git/trees", {
+        base_tree = note.commit,
+        tree = { { path = path, mode = note.mode, type = "blob", content = note.text } },
+    })
+    local commit = step("POST", "/git/commits", {
+        message = "Update " .. path,
+        tree = tree.sha,
+        parents = { note.commit },
+    })
+    local merged = step("POST", "/merges", {
+        base = branch,
+        head = commit.sha,
+        commit_message = "Merge " .. path,
+    })
+    return not err and { commit = commitOf(merged) } or nil, err
 end
 
 local function protected(fetch, ...)
@@ -363,6 +408,10 @@ function GitHub:delete(repository, branch, path, sha, token)
         sha = sha,
         branch = branch,
     })
+end
+
+function GitHub:merge(repository, branch, path, note, token)
+    return protected(merge, self, repository, branch, path, note, token)
 end
 
 return GitHub

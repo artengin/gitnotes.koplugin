@@ -485,25 +485,44 @@ local function permitted(job, path)
     return job.token and not job.denied
 end
 
-local function sending(send)
+local function sendMerge(sync, job, path, change, known)
+    local text = sync.fs.readFile(job.notes .. "/" .. path)
+    local answer, err
+    if not text then
+        err = { kind = "refused" }
+    else
+        local note = { text = text, base = known.base, commit = change.commit, mode = known.mode }
+        answer, err = sync.github:merge(sync.repository, sync.branch, path, note, job.token)
+        if answer then
+            record(job.current, path, Blob.text(sync, text))
+        end
+    end
+    return answer, err
+end
+
+local function sending(send, otherwise)
     return function(sync, job, path, change, known)
         local stop
         if permitted(job, path) then
-            job.sending = job.sending + 1
-            job.outgoing = math.max(job.outgoing, job.sending)
+            local number = job.sending + 1
+            job.outgoing = math.max(job.outgoing, number)
             local answer, err
-            if sync.sending(job.sending, job.outgoing) then
+            if sync.sending(number, job.outgoing) then
                 answer, err = send(sync, job, path, change, known)
             else
                 err = { kind = "cancelled" }
             end
             if answer then
+                job.sending = number
                 job.tip = answer.commit or sync.branch
                 job.summary.sent = job.summary.sent + 1
                 stop = finished(sync, job, path)
             elseif err.kind == "denied" or err.kind == "refused" then
+                job.sending = number
                 job.denied = err.kind == "denied" and err.detail or nil
                 unsent(job, path, err.kind, err.detail)
+            elseif err.kind == "conflict" then
+                stop = otherwise(sync, job, path, change, known)
             else
                 stop = err
             end
@@ -563,6 +582,21 @@ local ANSWERS = {
     both = keepBoth,
 }
 
+local function ask(sync, job, path, change, known)
+    local stop
+    if permitted(job, path) then
+        local act = not known.twin and not job.current.lfs[path] and ANSWERS[sync.choose(path)]
+        if act then
+            stop = act(sync, job, path, change, known)
+        else
+            unsent(job, path, "conflict")
+        end
+    end
+    return stop
+end
+
+local merging = sending(sendMerge, ask)
+
 local ACTIONS = {
     release = function(sync, _job, path)
         sync.mark(path, nil)
@@ -572,17 +606,9 @@ local ACTIONS = {
         sync.mark(path, nil)
     end,
     conflict = function(sync, job, path, change, known)
-        local stop
-        if permitted(job, path) then
-            local canAsk = not known.twin and not job.current.lfs[path]
-            local act = canAsk and ANSWERS[sync.choose(path)]
-            if act then
-                stop = act(sync, job, path, change, known)
-            else
-                unsent(job, path, "conflict")
-            end
-        end
-        return stop
+        local isMergeable = not known.twin and known.base and change.commit and not change.sent
+        local act = isMergeable and merging or ask
+        return act(sync, job, path, change, known)
     end,
     accept = function(sync, job, path, _change, known)
         record(job.current, path, known.remote)
@@ -604,16 +630,18 @@ local ACTIONS = {
     end,
 }
 
-local function knownOf(sync, job, path, shas, taken)
+local function knownOf(sync, job, path, entries, taken)
     local fs, current = sync.fs, job.current
     local full = job.notes .. "/" .. path
     local present = fs.mode(full) == "file"
+    local entry = entries[path] or {}
     return {
         base = not current.lfs[path] and current.files[path] or nil,
         file = present and (Blob.file(sync, full) or "") or nil,
         empty = present and isEmpty(fs, full),
-        remote = shas[path],
-        twin = not shas[path] and taken[sync.lower(path)] == true,
+        remote = entry.sha,
+        mode = entry.mode,
+        twin = not entry.sha and taken[sync.lower(path)] == true,
     }
 end
 
@@ -623,15 +651,15 @@ local function questionsLast(a, b)
 end
 
 local function decisions(sync, job, changes)
-    local shas, taken, list = {}, {}, {}
+    local entries, taken, list = {}, {}, {}
     for _, entry in ipairs(job.remote.selected) do
-        shas[entry.path] = entry.sha
+        entries[entry.path] = entry
     end
     for _, entry in ipairs(job.remote.entries) do
         taken[sync.lower(entry.path)] = true
     end
     for path, change in pairs(changes) do
-        local known = knownOf(sync, job, path, shas, taken)
+        local known = knownOf(sync, job, path, entries, taken)
         table.insert(list, { path = path, change = change, known = known, action = Changes.decide(change, known) })
     end
     table.sort(list, questionsLast)
