@@ -646,6 +646,19 @@ local function snapshot(w)
     return copy
 end
 
+local function breakEverywhere(world, check)
+    local k, crashed = 1, true
+    while crashed do
+        local w = world()
+        w.crashAt = k
+        crashed = not pcall(w.sync)
+        w.crashAt = nil
+        check(w, "break at step " .. k, crashed)
+        k = k + 1
+    end
+    return k - 1
+end
+
 describe("sync before the network", function()
     it("stops without a repository and touches nothing", function()
         for _, repository in ipairs({ false, "", "artengin" }) do
@@ -1013,27 +1026,25 @@ describe("sync downloads", function()
     end)
 
     it("keeps updated notes at every step but the removal itself", function()
-        local k, crashed, checked = 1, true, 0
-        while crashed do
+        local checked = 0
+        local steps = breakEverywhere(function()
             local w = newWorld()
             w.put(NOTES .. "/Work/A.md", "old A")
             w.put(NOTES .. "/Work/B.md", "old B")
             w.saveManifest({ ["Work/A.md"] = gitSha("old A"), ["Work/B.md"] = gitSha("old B") })
             w.tree({ w.entry("Work/A.md", "new A"), w.entry("Work/B.md", "new B") })
-            w.crashAt = k
-            crashed = not pcall(w.sync)
-            w.crashAt = nil
+            return w
+        end, function(w, at)
             local event = w.events[#w.events] or ""
             w.loseFolders()
             if not event:match("^remove .*/Work/[AB]%.md$") then
-                assert.are.same({}, w.sync().modified, "break at step " .. k)
-                assert.are.equal("new A", w.read(NOTES .. "/Work/A.md"), "break at step " .. k)
-                assert.are.equal("new B", w.read(NOTES .. "/Work/B.md"), "break at step " .. k)
+                assert.are.same({}, w.sync().modified, at)
+                assert.are.equal("new A", w.read(NOTES .. "/Work/A.md"), at)
+                assert.are.equal("new B", w.read(NOTES .. "/Work/B.md"), at)
                 checked = checked + 1
             end
-            k = k + 1
-        end
-        assert.are.equal(k - 3, checked)
+        end)
+        assert.are.equal(steps - 2, checked)
     end)
 
     it("keeps the manifest when the power goes out after a sync", function()
@@ -2496,7 +2507,7 @@ describe("sync of changes made on the reader", function()
         w.token, w.reason = nil, "missing"
         erase(w, "Work/Plan.md", { kind = "restore" })
 
-        assert.are.same(summary({ anonymous = true, sent = 0, unsent = {}, kept = {}, downloaded = 1 }), w.sync())
+        assert.are.same(report({ anonymous = true, downloaded = 1 }), w.sync())
         assert.are.equal("v1", w.read(NOTES .. "/Work/Plan.md"))
         assert.are.same({}, w.changes)
         assert.are.same({ "tree", "raw" }, names(w))
@@ -2519,7 +2530,7 @@ describe("sync of changes made on the reader", function()
         w.token, w.reason = nil, "missing"
         edit(w, "Work/New.md", "mine", { kind = "restore" })
 
-        assert.are.same(summary({ anonymous = true, sent = 0, unsent = {}, kept = {}, deleted = 1 }), w.sync())
+        assert.are.same(report({ anonymous = true, deleted = 1 }), w.sync())
         assert.is_nil(w.read(NOTES .. "/Work/New.md"))
         assert.is_nil(w.fs.mode(NOTES .. "/Work"))
         assert.are.same({}, w.changes)
@@ -2826,14 +2837,11 @@ describe("sync of changes made on the reader", function()
 
     it("loses neither text whatever step the break hits", function()
         for _, answer in ipairs({ "mine", "theirs", "both" }) do
-            local k, crashed = 1, true
-            while crashed do
-                local w = conflicting(answer)
-                w.crashAt = k
-                crashed = not pcall(w.sync)
-                w.crashAt = nil
+            local steps = breakEverywhere(function()
+                return conflicting(answer)
+            end, function(w, step)
                 w.losePower()
-                local at = answer .. ", break at step " .. k
+                local at = answer .. ", " .. step
                 assert.is_nil(w.sync().stop, at)
                 local note = answer == "mine" and "mine" or "theirs"
                 assert.are.equal(note, w.read(NOTES .. "/Plan.md"), at)
@@ -2850,9 +2858,8 @@ describe("sync of changes made on the reader", function()
                     assert.is_true(copies > 0, at)
                 end
                 assert.are.same({}, w.changes, at)
-                k = k + 1
-            end
-            assert.is_true(k > 10)
+            end)
+            assert.is_true(steps > 9)
         end
     end)
 
@@ -3007,22 +3014,15 @@ describe("sync of changes made on the reader", function()
     end)
 
     it("ends with the merged text on both sides whatever step the break hits", function()
-        local k, crashed = 1, true
-        while crashed do
-            local w = mergeable()
-            w.crashAt = k
-            crashed = not pcall(w.sync)
-            w.crashAt = nil
+        local steps = breakEverywhere(mergeable, function(w, at)
             w.losePower()
-            local at = "break at step " .. k
             assert.is_nil(w.sync().stop, at)
             assert.are.equal(MERGED, online(w)["Plan.md"], at)
             assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"), at)
             assert.are.same({}, w.changes, at)
             assert.are.same({}, w.questions, at)
-            k = k + 1
-        end
-        assert.is_true(k > 10)
+        end)
+        assert.is_true(steps > 9)
     end)
 
     it("ends like an uninterrupted run whatever step the break hits", function()
@@ -3073,21 +3073,14 @@ describe("sync of changes made on the reader", function()
             ["Other.md"] = "newer",
         }, online(whole))
 
-        local k, crashed = 1, true
-        while crashed do
-            local w = scenario()
-            w.crashAt = k
-            crashed = not pcall(w.sync)
-            w.crashAt = nil
+        local steps = breakEverywhere(scenario, function(w, at)
             w.losePower()
-            local again = w.sync()
-            assert.is_nil(again.stop, "break at step " .. k)
-            assert.are.same(final, snapshot(w), "break at step " .. k)
-            assert.are.same(whole.changes, w.changes, "break at step " .. k)
-            assert.are.same(online(whole), online(w), "break at step " .. k)
-            k = k + 1
-        end
-        assert.is_true(k > 40)
+            assert.is_nil(w.sync().stop, at)
+            assert.are.same(final, snapshot(w), at)
+            assert.are.same(whole.changes, w.changes, at)
+            assert.are.same(online(whole), online(w), at)
+        end)
+        assert.is_true(steps > 39)
     end)
 end)
 
@@ -3788,7 +3781,8 @@ describe("sync progress and saving", function()
 end)
 
 describe("sync after a break", function()
-    local function scenario(w)
+    local function scenario()
+        local w = newWorld()
         w.put(NOTES .. "/Gone/Old.md", "gone")
         w.put(NOTES .. "/Gone/Old.sdr", "gone bookmarks")
         w.put(CACHE .. "/Gone/Old.md", "copy")
@@ -3815,6 +3809,7 @@ describe("sync after a break", function()
             table.insert(entries, w.entry(string.format("New/N%02d.md", index), "new " .. index))
         end
         w.tree(entries)
+        return w
     end
 
     local function withoutSidecars(files)
@@ -3828,50 +3823,35 @@ describe("sync after a break", function()
     end
 
     it("ends like an uninterrupted run whatever step the break hits", function()
-        local whole = newWorld()
-        scenario(whole)
+        local whole = scenario()
         local expected = whole.sync()
         local final = snapshot(whole)
         assert.are.same({ "Edited.md" }, expected.modified)
         assert.are.equal(23, expected.downloaded)
         assert.are.equal(1, expected.moved)
 
-        local k = 1
-        local crashed = true
-        while crashed do
-            local w = newWorld()
-            scenario(w)
-            w.crashAt = k
-            crashed = not pcall(w.sync)
+        local steps = breakEverywhere(scenario, function(w, at, crashed)
             local event = w.events[#w.events]
-            w.crashAt = nil
             w.losePower()
             local again = w.sync()
-            assert.are.same({ "Edited.md" }, again.modified, "break at step " .. k)
-            assert.is_nil(again.stop, "break at step " .. k)
+            assert.are.same({ "Edited.md" }, again.modified, at)
+            assert.is_nil(again.stop, at)
             if crashed and tostring(event):match("^rename .*/Moved%.md .*/Sub/Moved%.md$") then
-                assert.are.same(withoutSidecars(final), withoutSidecars(snapshot(w)), "break at step " .. k)
+                assert.are.same(withoutSidecars(final), withoutSidecars(snapshot(w)), at)
             else
-                assert.are.same(final, snapshot(w), "break at step " .. k)
+                assert.are.same(final, snapshot(w), at)
             end
-            k = k + 1
-        end
-        assert.is_true(k > 40)
+        end)
+        assert.is_true(steps > 39)
     end)
 
     it("keeps a note edited on the reader whatever step the power goes out at", function()
-        local whole = newWorld()
-        scenario(whole)
+        local whole = scenario()
         whole.sync()
         local final = withoutSidecars(snapshot(whole))
 
-        local k, crashed, checked = 1, true, 0
-        while crashed do
-            local w = newWorld()
-            scenario(w)
-            w.crashAt = k
-            crashed = not pcall(w.sync)
-            w.crashAt = nil
+        local checked = 0
+        breakEverywhere(scenario, function(w, at)
             local settled = true
             for path in pairs(w.stale) do
                 settled = settled and not path:match("^" .. NOTES .. "/.*%.md$")
@@ -3879,14 +3859,13 @@ describe("sync after a break", function()
             w.losePower()
             w.loseFolders()
             local again = w.sync()
-            assert.is_not_nil(indexOf(again.modified, "Edited.md"), "break at step " .. k)
-            assert.are.equal("edited on the reader", w.read(NOTES .. "/Edited.md"), "break at step " .. k)
+            assert.is_not_nil(indexOf(again.modified, "Edited.md"), at)
+            assert.are.equal("edited on the reader", w.read(NOTES .. "/Edited.md"), at)
             if settled then
-                assert.are.same(final, withoutSidecars(snapshot(w)), "break at step " .. k)
+                assert.are.same(final, withoutSidecars(snapshot(w)), at)
                 checked = checked + 1
             end
-            k = k + 1
-        end
+        end)
         assert.is_true(checked > 40)
     end)
 end)
