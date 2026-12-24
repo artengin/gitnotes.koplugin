@@ -2437,6 +2437,31 @@ describe("sync of changes made on the reader", function()
         assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
     end)
 
+    it("does not name a note that was opened in the editor and left as it was", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Sent.md"] = "v1", ["Gone.md"] = "v1", ["Mine.md"] = "v1" })
+        w.online = false
+        edit(w, "Plan.md", "v1")
+        edit(w, "Sent.md", "v1", { sent = gitSha("sent") })
+        edit(w, "Mine.md", "mine")
+        edit(w, "New.md", "new")
+        erase(w, "Gone.md")
+
+        assert.are.same({
+            { path = "Gone.md", reason = "stopped" },
+            { path = "Mine.md", reason = "stopped" },
+            { path = "New.md", reason = "stopped" },
+            { path = "Sent.md", reason = "stopped" },
+        }, w.sync().unsent)
+    end)
+
+    it("says nothing of unsent changes when every note opened in the editor was left as it was", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        w.online = false
+        edit(w, "Plan.md", "v1")
+
+        assert.is_nil(w.sync().unsent)
+    end)
+
     it("sends nothing from the files of another repository", function()
         local w = worldWith({ ["Plan.md"] = "v1" })
         w.saveManifest({ ["Plan.md"] = gitSha("v1") }, { repo = "artengin/other" })

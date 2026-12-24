@@ -1,4 +1,4 @@
-local Manifest = {}
+local Manifest = { BACKUP = ".bak" }
 
 local VERSION = "gitnotes manifest 1"
 local HEADER = { "repo", "branch", "notes" }
@@ -48,6 +48,18 @@ function Manifest.parse(text)
         result = valid and manifest or nil
     end
     return result
+end
+
+function Manifest.read(fs, path)
+    local text = fs.readFile(path)
+    local manifest = Manifest.parse(text)
+    local isBackup = false
+    if not manifest then
+        text = fs.readFile(path .. Manifest.BACKUP)
+        manifest = Manifest.parse(text)
+        isBackup = manifest ~= nil
+    end
+    return manifest, text, isBackup
 end
 
 function Manifest.serialize(manifest)

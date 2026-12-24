@@ -1,3 +1,4 @@
+local Blob = require("gitnotes/blob")
 local Changes = require("gitnotes/changes")
 local GitHub = require("gitnotes/github")
 local Manifest = require("gitnotes/manifest")
@@ -10,12 +11,10 @@ local withSlash, startsWith, dirname, byPath = Text.withSlash, Text.startsWith, 
 local Sync = {}
 Sync.__index = Sync
 
-local CHUNK = 65536
 local SAVE_EVERY = 20
 local ARCHIVE_FROM = 20
 local REQUEST_WEIGHT = 1048576
 local RAW_MISSES = 2
-local BACKUP = ".bak"
 local ARCHIVE_NAME = ".gitnotes-archive.tmp"
 local MEGABYTE = 1048576
 local LFS_SIZE = 1024
@@ -28,32 +27,6 @@ local CACHE_TEMPORARY = "%.tmp$"
 
 local function extension(path)
     return path:match("(%.[^./]*)$") or ""
-end
-
-local function blobSha(sync, path)
-    local fs = sync.fs
-    local size = fs.size(path)
-    local file = size and fs.open(path, "rb")
-    local result
-    if file then
-        local append = sync.sha1()
-        append("blob " .. size .. "\0")
-        local chunk = file:read(CHUNK)
-        while chunk do
-            append(chunk)
-            chunk = file:read(CHUNK)
-        end
-        file:close()
-        result = append()
-    end
-    return result
-end
-
-local function textSha(sync, text)
-    local append = sync.sha1()
-    append("blob " .. #text .. "\0")
-    append(text)
-    return append()
 end
 
 local function isEmpty(fs, path)
@@ -96,7 +69,7 @@ local function saved(sync, job)
     local ok, err = true, nil
     if text ~= job.unchanged then
         fs.flushDisk()
-        ok, err = fs.writeFile(sync.manifestPath .. BACKUP, text)
+        ok, err = fs.writeFile(sync.manifestPath .. Manifest.BACKUP, text)
         if ok then
             fs.flushDisk()
             ok, err = fs.writeFile(sync.manifestPath, text)
@@ -107,16 +80,10 @@ local function saved(sync, job)
 end
 
 local function recalled(sync)
-    local fs = sync.fs
-    local text = fs.readFile(sync.manifestPath)
-    local manifest = Manifest.parse(text)
+    local manifest, text, isBackup = Manifest.read(sync.fs, sync.manifestPath)
     local ok, err = true, nil
-    if not manifest then
-        text = fs.readFile(sync.manifestPath .. BACKUP)
-        manifest = Manifest.parse(text)
-        if manifest then
-            ok, err = fs.writeFile(sync.manifestPath, text)
-        end
+    if isBackup then
+        ok, err = sync.fs.writeFile(sync.manifestPath, text)
     end
     return manifest, text, not ok and { kind = "manifest", detail = err } or nil
 end
@@ -155,7 +122,7 @@ local function delete(sync, job, path)
         forget(current, path)
     else
         local present = fs.mode(full) == "file"
-        if present and not isEmpty(fs, full) and blobSha(sync, full) ~= current.files[path] then
+        if present and not isEmpty(fs, full) and Blob.file(sync, full) ~= current.files[path] then
             table.insert(summary.modified, path)
         elseif removed(sync, job, path, present) then
             forget(current, path)
@@ -193,7 +160,7 @@ local function relocate(sync, job, move, later)
     local caseOnly = sync.lower(move.from) == sync.lower(entry.path)
     local movable = fs.mode(from) == "file" and (caseOnly or fs.mode(to) == nil)
     local damaged = movable and entry.size > 0 and isEmpty(fs, from)
-    if movable and (damaged or blobSha(sync, from) == entry.sha) then
+    if movable and (damaged or Blob.file(sync, from) == entry.sha) then
         local middle = caseOnly and dirname(from) .. "/.gitnotes-" .. entry.sha .. extension(entry.path) or nil
         local moved = renamed(sync, from, to, middle)
         if moved then
@@ -223,7 +190,7 @@ local function temporaryOf(job, entry)
 end
 
 local function whole(sync, entry, temporary)
-    return sync.fs.size(temporary) == entry.size and blobSha(sync, temporary) == entry.sha
+    return sync.fs.size(temporary) == entry.size and Blob.file(sync, temporary) == entry.sha
 end
 
 local function settled(sync, job, entry, existing, temporary)
@@ -310,7 +277,7 @@ local function download(sync, job, entry, fetch)
     local fs, current = sync.fs, job.current
     local full = job.notes .. "/" .. entry.path
     local stop, missed
-    local existing = fs.mode(full) == "file" and blobSha(sync, full)
+    local existing = fs.mode(full) == "file" and Blob.file(sync, full)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
         record(current, entry.path, entry.sha)
@@ -490,7 +457,7 @@ local function sendText(sync, job, path, change, known)
     if not text then
         err = { kind = "refused" }
     elseif not err then
-        local sha = textSha(sync, text)
+        local sha = Blob.text(sync, text)
         sync.mark(path, { kind = change.kind, commit = change.commit, sent = sha })
         answer, err = sync.github:put(sync.repository, sync.branch, path, text, known.remote, job.token)
         if answer then
@@ -581,7 +548,7 @@ local function knownOf(sync, job, path, shas, taken)
     local present = fs.mode(full) == "file"
     return {
         base = not current.lfs[path] and current.files[path] or nil,
-        file = present and (blobSha(sync, full) or "") or nil,
+        file = present and (Blob.file(sync, full) or "") or nil,
         empty = present and isEmpty(fs, full),
         remote = shas[path],
         twin = not shas[path] and taken[sync.lower(path)] == true,
@@ -641,7 +608,7 @@ end
 local function complete(sync, job)
     local current = job.current
     for path in pairs(job.replaced) do
-        if current.lfs[path] or blobSha(sync, job.notes .. "/" .. path) == current.files[path] then
+        if current.lfs[path] or Blob.file(sync, job.notes .. "/" .. path) == current.files[path] then
             sync.mark(path, nil)
         end
     end
@@ -753,13 +720,19 @@ function Sync.notesFolder(fs, dir, dataDir)
     return real, err
 end
 
+local function isUntouched(sync, files, path, change)
+    return not change.sent and Blob.file(sync, sync.notesDir .. "/" .. path) == files[path]
+end
+
 local function addStopped(sync, summary)
-    local named, list = {}, summary.unsent or {}
+    local named, list, changes = {}, summary.unsent or {}, sync.changes()
     for _, item in ipairs(list) do
         named[item.path] = true
     end
-    for path, change in pairs(sync.changes()) do
-        if change.kind ~= "restore" and not named[path] then
+    local manifest = next(changes) and Manifest.read(sync.fs, sync.manifestPath)
+    local files = manifest and manifest.files or {}
+    for path, change in pairs(changes) do
+        if change.kind ~= "restore" and not named[path] and not isUntouched(sync, files, path, change) then
             table.insert(list, { path = path, reason = "stopped" })
         end
     end

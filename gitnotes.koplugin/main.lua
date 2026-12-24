@@ -17,6 +17,7 @@ local util = require("util")
 local T = ffiUtil.template
 local Config = require("gitnotes/config")
 local GitHub = require("gitnotes/github")
+local Notes = require("gitnotes/notes")
 local Reader = require("gitnotes/reader")
 local Summary = require("gitnotes/summary")
 local Sync = require("gitnotes/sync")
@@ -45,6 +46,12 @@ local REFUSALS = {
     unsafe = _("This name cannot be used for a folder. Choose another name."),
     unsent = _("Send or cancel the changes first."),
 }
+local EDIT_REFUSALS = {
+    source = _("Synchronize the repository first."),
+    name = _("This note cannot be edited: files with such a name are not synchronized."),
+}
+local WITHOUT_SIZE_QUESTION = true
+local EMPTY_NOTE = _("An empty note is not sent. If it is on GitHub, the next synchronization will bring it back.")
 local TOKEN_REFUSALS = {
     empty = _("Enter the token."),
     invalid = TOKEN_INVALID,
@@ -88,6 +95,13 @@ local reader = Reader.new({
     modules = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") .. "/gitnotes",
 })
 
+local notes = Notes.new({
+    config = config,
+    fs = System.fs,
+    sha1 = System.sha1,
+    lower = System.lower,
+})
+
 CreDocument.loadDocument = Reader.wrapLoad(CreDocument.loadDocument, function(file)
     return reader:open(file)
 end)
@@ -100,11 +114,20 @@ local function sourceName(source)
     return T(_("%1, branch %2"), source.repo, source.branch)
 end
 
+local function fileManager()
+    return require("apps/filemanager/filemanager").instance
+end
+
 local function refreshFiles()
-    local FileManager = require("apps/filemanager/filemanager")
-    if FileManager.instance then
-        FileManager.instance:onRefresh()
+    local manager = fileManager()
+    if manager then
+        manager:onRefresh()
     end
+end
+
+local function noteOf(file)
+    local located, note = pcall(reader.locate, reader, file)
+    return located and note or nil
 end
 
 local function entryOf(folder)
@@ -379,6 +402,11 @@ function GitNotes:init()
         reader:styleNotes(self.ui.styletweak, document.file, css)
     end
     self.ui.menu:registerToMainMenu(self)
+    if self.ui.addFileDialogButtons then
+        self.ui:addFileDialogButtons("gitnotes", function(file, is_file)
+            return is_file and fileManager().gitnotes:fileButtons(file) or nil
+        end)
+    end
 end
 
 function GitNotes:addToMainMenu(menu_items)
@@ -391,8 +419,35 @@ function GitNotes:addToMainMenu(menu_items)
     }
 end
 
+function GitNotes:fileButtons(file)
+    local note = noteOf(file)
+    return note
+        and {
+            {
+                text = _("Edit note"),
+                enabled = self.ui.texteditor ~= nil,
+                callback = function()
+                    UIManager:close(self.ui.file_chooser.file_dialog)
+                    self:editNote(note)
+                end,
+            },
+        }
+end
+
 function GitNotes:menuItems()
-    local items = {
+    local items = {}
+    local note = self.ui.document and noteOf(self.ui.document.file)
+    if note then
+        table.insert(items, {
+            text = _("Edit note"),
+            enabled = self.ui.texteditor ~= nil,
+            callback = function()
+                self:editNote(note)
+            end,
+            separator = true,
+        })
+    end
+    util.arrayAppend(items, {
         {
             text = _("Synchronize all"),
             callback = function()
@@ -406,7 +461,7 @@ function GitNotes:menuItems()
             end,
             separator = true,
         },
-    }
+    })
     for _, entry in ipairs(config:entries()) do
         local folder = entry.folder
         table.insert(items, {
@@ -532,6 +587,30 @@ function GitNotes:removeRepository(folder, touchmenu)
             end
         end,
     }))
+end
+
+function GitNotes:editNote(note)
+    local session, reason = notes:edit(note)
+    if session then
+        self.ui.texteditor:quickEditFile(session.file, function()
+            UIManager:nextTick(function()
+                self:finishEditing(session)
+            end)
+        end, WITHOUT_SIZE_QUESTION)
+    else
+        showText(EDIT_REFUSALS[reason])
+    end
+end
+
+function GitNotes:finishEditing(session)
+    local result = notes:finish(session)
+    if result == "changed" and self.ui.document then
+        self.ui:reloadDocument()
+    elseif result == "empty" then
+        self:leaveDocument()
+        refreshFiles()
+        showText(EMPTY_NOTE)
+    end
 end
 
 function GitNotes:leaveDocument()

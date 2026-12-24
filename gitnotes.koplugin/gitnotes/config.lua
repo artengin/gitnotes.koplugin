@@ -1,11 +1,12 @@
 local GitHub = require("gitnotes/github")
+local Manifest = require("gitnotes/manifest")
 local Paths = require("gitnotes/paths")
 local Text = require("gitnotes/text")
 
 local NO_SUCH_FILE = 2
 local DEFAULT_BRANCH = "main"
 local DEFAULT_FOLDER = "notes"
-local MAX_FOLDER = 255 - #"gitnotes." - #".manifest.bak"
+local MAX_FOLDER = 255 - #("gitnotes." .. ".manifest" .. Manifest.BACKUP)
 
 local Config = {}
 Config.__index = Config
@@ -284,7 +285,7 @@ end
 function Config:remove(folder)
     local ok, err = self:removeToken(folder)
     if ok then
-        ok, err = gone(self.fs.remove, self:manifestPath(folder) .. ".bak")
+        ok, err = gone(self.fs.remove, self:manifestPath(folder) .. Manifest.BACKUP)
     end
     if ok then
         ok, err = gone(self.fs.remove, self:manifestPath(folder))
