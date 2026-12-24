@@ -27,4 +27,15 @@ function Blob.text(tools, text)
     return append()
 end
 
+function Blob.known(tools, root, path, base)
+    local fs, file = tools.fs, root .. "/" .. path
+    local isPresent = fs.mode(file) == "file"
+    return {
+        base = base,
+        file = isPresent and (Blob.file(tools, file) or "") or nil,
+        empty = isPresent and fs.size(file) == 0,
+        hidden = fs.realpath(root) == nil,
+    }
+end
+
 return Blob

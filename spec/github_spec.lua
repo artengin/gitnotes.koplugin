@@ -96,8 +96,12 @@ local function harness(responses)
     return github, state
 end
 
+local function reply(code, json, headers)
+    return { result = 1, code = code, headers = headers or {}, body = "{}", json = json }
+end
+
 local function tree(json)
-    return { result = 1, code = 200, headers = {}, body = "{}", json = json }
+    return reply(200, json)
 end
 
 local ENTRY = { path = "Work/Plan.md", type = "blob", mode = "100644", sha = "aaaa", size = 5 }
@@ -314,7 +318,7 @@ describe("github.tree of a renamed repository", function()
     local LOCATION = "https://api.github.com/repositories/1296269/git/trees/main?recursive=1"
 
     local function redirect(location)
-        return { result = 1, code = 301, headers = { location = location }, body = "{}" }
+        return reply(301, nil, { location = location })
     end
 
     local function urls(state)
@@ -371,17 +375,17 @@ describe("github.tree of a renamed repository", function()
     end)
 
     it("says the repository moved when the token cannot see it under the new name", function()
-        local github = harness({ redirect(LOCATION), { result = 1, code = 404, headers = {}, body = "{}" } })
+        local github = harness({ redirect(LOCATION), reply(404) })
 
         assert.are.same({ nil, { kind = "moved" } }, { github:tree("owner/notes", "main", TOKEN) })
     end)
 
     it("gives the error of the request that failed", function()
-        local github = harness({ redirect(LOCATION), { result = 1, code = 401, headers = {}, body = "{}" } })
+        local github = harness({ redirect(LOCATION), reply(401) })
 
         assert.are.same({ nil, { kind = "auth" } }, { github:tree("owner/notes", "main", TOKEN) })
 
-        local missing = { result = 1, code = 404, headers = {}, body = "{}" }
+        local missing = reply(404)
         github = harness({ redirect(LOCATION), tree({ full_name = "team/ideas" }), missing })
 
         assert.are.same(
@@ -911,10 +915,6 @@ describe("github.archive", function()
 end)
 
 describe("github writes", function()
-    local function written(code, headers, json)
-        return { result = 1, code = code, headers = headers or {}, body = "{}", json = json }
-    end
-
     local DONE = { commit = { sha = COMMIT }, content = { sha = "bbbb" } }
 
     local WRITES = {
@@ -927,7 +927,7 @@ describe("github writes", function()
     }
 
     it("put a note over the version it was made from and give the commit", function()
-        local github, state = harness({ written(200, {}, DONE) })
+        local github, state = harness({ reply(200, DONE) })
 
         local result, err = github:put("owner/notes.git", "fix/#1", "Work/My plan.md", "text", "aaaa", TOKEN)
 
@@ -955,14 +955,14 @@ describe("github writes", function()
     end)
 
     it("put a new note without a version", function()
-        local github, state = harness({ written(201, {}, DONE) })
+        local github, state = harness({ reply(201, DONE) })
 
         assert.are.same({ commit = COMMIT }, github:put("owner/notes", "main", "New.md", "text", nil, TOKEN))
         assert.are.same({ { message = "Create New.md", content = "base64 of text", branch = "main" } }, state.encoded)
     end)
 
     it("delete the version the note was made from", function()
-        local github, state = harness({ written(200, {}, { commit = { sha = COMMIT }, content = NULL }) })
+        local github, state = harness({ reply(200, { commit = { sha = COMMIT }, content = NULL }) })
 
         assert.are.same({ commit = COMMIT }, WRITES.delete(github))
         assert.are.equal("DELETE", state.params[1].method)
@@ -973,13 +973,13 @@ describe("github writes", function()
     it("succeed without a commit when the answer cannot be read", function()
         for name, write in pairs(WRITES) do
             for _, json in ipairs({ false, NULL, {}, { commit = NULL }, { commit = { sha = "short" } } }) do
-                assert.are.same({}, write(harness({ written(200, {}, json or nil) })), name)
+                assert.are.same({}, write(harness({ reply(200, json or nil) })), name)
             end
         end
     end)
 
     local function errorOf(write, code, headers, message)
-        local result, err = write(harness({ written(code, headers, { message = message }) }))
+        local result, err = write(harness({ reply(code, { message = message }, headers) }))
         assert.is_nil(result)
         return err
     end
@@ -1033,17 +1033,13 @@ describe("github.merge", function()
     local MERGED = "89abcdef0123456789abcdef0123456789abcdef"
     local MINE = { text = "mine", base = "aaaa", commit = COMMIT, mode = "100755" }
 
-    local function answer(code, json, headers)
-        return { result = 1, code = code, headers = headers or {}, body = "{}", json = json }
-    end
-
     local function answers(replaced)
         local list = {
-            answer(200, { sha = "aaaa" }),
-            answer(200, { status = "ahead" }),
-            answer(201, { sha = "tree" }),
-            answer(201, { sha = "mine" }),
-            answer(201, { sha = MERGED }),
+            reply(200, { sha = "aaaa" }),
+            reply(200, { status = "ahead" }),
+            reply(201, { sha = "tree" }),
+            reply(201, { sha = "mine" }),
+            reply(201, { sha = MERGED }),
         }
         for index, response in pairs(replaced or {}) do
             list[index] = response
@@ -1088,15 +1084,15 @@ describe("github.merge", function()
     end)
 
     it("takes an answer without a text for success", function()
-        assert.are.same({}, (merge({ [5] = answer(204) })))
+        assert.are.same({}, (merge({ [5] = reply(204) })))
     end)
 
     it("does not write when the note at the commit is not the one the text was made from", function()
         for _, response in ipairs({
-            answer(200, { sha = "bbbb" }),
-            answer(200, { { sha = "aaaa" } }),
-            answer(200, NULL),
-            answer(404, { message = "Not Found" }),
+            reply(200, { sha = "bbbb" }),
+            reply(200, { { sha = "aaaa" } }),
+            reply(200, NULL),
+            reply(404, { message = "Not Found" }),
         }) do
             local result, err, requests = merge({ response })
 
@@ -1108,10 +1104,10 @@ describe("github.merge", function()
 
     it("does not write when the commit is no longer in the history of the branch", function()
         for _, response in ipairs({
-            answer(200, { status = "diverged" }),
-            answer(200, { status = "behind" }),
-            answer(200, NULL),
-            answer(404, { message = "Not Found" }),
+            reply(200, { status = "diverged" }),
+            reply(200, { status = "behind" }),
+            reply(200, NULL),
+            reply(404, { message = "Not Found" }),
         }) do
             local result, err, requests = merge({ [2] = response })
 
@@ -1119,13 +1115,13 @@ describe("github.merge", function()
             assert.are.same({ kind = "conflict" }, err)
             assert.are.equal(2, requests)
         end
-        assert.are.same({ commit = MERGED }, (merge({ [2] = answer(200, { status = "identical" }) })))
+        assert.are.same({ commit = MERGED }, (merge({ [2] = reply(200, { status = "identical" }) })))
     end)
 
     it("reports a conflict when GitHub does not take the text or cannot merge it", function()
         for step = 3, 5 do
             for _, code in ipairs({ 400, 409, 422 }) do
-                local result, err, requests = merge({ [step] = answer(code, { message = "Merge conflict" }) })
+                local result, err, requests = merge({ [step] = reply(code, { message = "Merge conflict" }) })
 
                 assert.is_nil(result)
                 assert.are.same({ kind = "conflict" }, err)
@@ -1137,10 +1133,10 @@ describe("github.merge", function()
     it("stops at the failed request and names the failure", function()
         for step = 1, 5 do
             for _, case in ipairs({
-                { answer(401), { kind = "auth" } },
-                { answer(403, { message = "No access" }), { kind = "denied", detail = "No access" } },
-                { answer(403, {}, { ["retry-after"] = "60" }), { kind = "rate_limit" } },
-                { answer(502, { message = "Oops" }), { kind = "refused", detail = "Oops" } },
+                { reply(401), { kind = "auth" } },
+                { reply(403, { message = "No access" }), { kind = "denied", detail = "No access" } },
+                { reply(403, {}, { ["retry-after"] = "60" }), { kind = "rate_limit" } },
+                { reply(502, { message = "Oops" }), { kind = "refused", detail = "Oops" } },
                 { { code = "wantread" }, { kind = "timeout" } },
                 { { result = 1, code = 200, body = "", throw = "boom" }, { kind = "response" } },
             }) do
@@ -1151,7 +1147,7 @@ describe("github.merge", function()
                 assert.are.equal(step, requests)
             end
         end
-        local _, err = merge({ [3] = answer(404, { message = "Not Found" }) })
+        local _, err = merge({ [3] = reply(404, { message = "Not Found" }) })
         assert.are.same({ kind = "denied", detail = "Not Found" }, err)
     end)
 

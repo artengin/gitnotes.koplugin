@@ -116,21 +116,12 @@ function Notes:create(place, name)
 end
 
 function Notes:unsent(folder)
-    local config, fs = self.config, self.fs
-    local manifest = Manifest.read(fs, config:manifestPath(folder))
+    local config = self.config
+    local manifest = Manifest.read(self.fs, config:manifestPath(folder))
     local files = manifest and manifest.files or {}
-    local root = config:notesPath(folder)
-    local isHidden = fs.realpath(root) == nil
     local list, idle = {}, {}
     for path, change in pairs(config:changes(folder)) do
-        local file = root .. "/" .. path
-        local isPresent = fs.mode(file) == "file"
-        local state = Changes.state(change, {
-            base = files[path],
-            file = isPresent and (Blob.file(self, file) or "") or nil,
-            empty = isPresent and fs.size(file) == 0,
-            hidden = isHidden,
-        })
+        local state = Changes.state(change, Blob.known(self, config:notesPath(folder), path, files[path]))
         table.insert(state and list or idle, { path = path, state = state })
     end
     for _, item in ipairs(idle) do

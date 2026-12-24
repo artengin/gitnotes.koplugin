@@ -73,12 +73,12 @@ function Summary.new(lang)
             return T(text, repository.tokenPath)
         end,
         offline = _("No network connection. Turn on Wi-Fi and try again."),
-        notes = function(stop, _summary, repository)
+        notes = function(stop)
             local text = _("Cannot create the notes folder: %1")
             if stop.reason == "data" then
                 text = _("The notes folder cannot hold the KOReader data folder: %1")
             end
-            return T(text, stop.dir or repository.notesDir)
+            return T(text, stop.dir)
         end,
         truncated = _("The repository is too large: GitHub sent only part of its file list."),
         nothing = _("The repository has no files to download.") .. "\n" .. ADD_NOTE,

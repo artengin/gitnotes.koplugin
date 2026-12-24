@@ -50,24 +50,22 @@ local REFUSALS = {
 }
 local REMOVE_WARNING = _("The repository has changes that were not synchronized: they will not reach GitHub.")
 local UNSENT_STATES = {
-    edited = _("Edited: %1"),
-    new = _("Created: %1"),
-    deleted = _("Deleted: %1"),
-    restore = _("Cancelled: %1"),
-}
-local CANCELLATIONS = {
     edited = {
+        label = _("Edited: %1"),
         question = _("Discard the changes in %1? The next synchronization will replace it with the GitHub version."),
         confirm = _("Discard"),
     },
     new = {
+        label = _("Created: %1"),
         question = _("Discard the new note %1? It is only on the reader: the next synchronization will delete it."),
         confirm = _("Discard"),
     },
     deleted = {
+        label = _("Deleted: %1"),
         question = _("Bring %1 back? The next synchronization will download it from GitHub."),
         confirm = _("Bring back"),
     },
+    restore = { label = _("Cancelled: %1") },
 }
 local EDIT_REFUSALS = {
     source = _("Synchronize the repository first."),
@@ -147,6 +145,15 @@ end)
 
 local function showText(text)
     UIManager:show(InfoMessage:new({ text = text }))
+end
+
+local function showQuestion(text, action, callback)
+    UIManager:show(ConfirmBox:new({
+        text = text,
+        cancel_text = _("Cancel"),
+        ok_text = action,
+        ok_callback = callback,
+    }))
 end
 
 local function sourceName(source)
@@ -331,26 +338,34 @@ local function synchronize(entries)
     refreshFiles()
 end
 
+local function showInput(options)
+    local dialog
+    table.insert(options.buttons[#options.buttons], 1, {
+        text = _("Cancel"),
+        id = "close",
+        callback = function()
+            UIManager:close(dialog)
+        end,
+    })
+    dialog = InputDialog:new(options)
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+    return dialog
+end
+
 local function editText(title, value, hint, accept, touchmenu)
     local dialog
-    dialog = InputDialog:new({
+    dialog = showInput({
         title = title,
         input = value or "",
         input_hint = hint,
         buttons = {
             {
                 {
-                    text = _("Cancel"),
-                    id = "close",
-                    callback = function()
-                        UIManager:close(dialog)
-                    end,
-                },
-                {
                     text = _("Save"),
                     is_enter_default = true,
                     callback = function()
-                        local message = accept(dialog:getInputText():match("^%s*(.-)%s*$"))
+                        local message = accept(Text.trimmed(dialog:getInputText()))
                         if message then
                             showText(message)
                         else
@@ -362,8 +377,6 @@ local function editText(title, value, hint, accept, touchmenu)
             },
         },
     })
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
 end
 
 local function editRepository(folder, touchmenu)
@@ -397,15 +410,7 @@ local function editToken(folder, touchmenu)
             showText(TOKEN_REFUSALS[reason])
         end
     end
-    local row = {
-        {
-            text = _("Cancel"),
-            id = "close",
-            callback = function()
-                UIManager:close(dialog)
-            end,
-        },
-    }
+    local row = {}
     if select(2, config:token(folder)) ~= "missing" then
         table.insert(row, {
             text = _("Remove"),
@@ -427,27 +432,20 @@ local function editToken(folder, touchmenu)
             local text = dialog:getInputText()
             local token = Config.checkToken(text)
             if token and not Config.wholeToken(token) then
-                UIManager:show(ConfirmBox:new({
-                    text = TOKEN_QUESTION,
-                    cancel_text = _("Cancel"),
-                    ok_text = _("Save"),
-                    ok_callback = function()
-                        save(token)
-                    end,
-                }))
+                showQuestion(TOKEN_QUESTION, _("Save"), function()
+                    save(token)
+                end)
             else
                 save(text)
             end
         end,
     })
-    dialog = InputDialog:new({
+    dialog = showInput({
         title = _("Token"),
         input = "",
         use_available_height = true,
         buttons = { row },
     })
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
 end
 
 local function chooseNotesDir(touchmenu)
@@ -465,7 +463,6 @@ local function chooseNotesDir(touchmenu)
             elseif real then
                 showText(REFUSALS[reason])
             else
-                err.dir = path
                 showText(texts.stop(err, {}))
             end
         end,
@@ -713,23 +710,18 @@ function GitNotes:chooseFolder(name, touchmenu)
 end
 
 function GitNotes:unsentItem(folder, change)
-    local cancellation = CANCELLATIONS[change.state]
+    local state = UNSENT_STATES[change.state]
     return {
-        text = T(UNSENT_STATES[change.state], change.path),
+        text = T(state.label, change.path),
         help_text = change.path,
-        enabled = cancellation ~= nil,
+        enabled = state.question ~= nil,
         keep_menu_open = true,
         callback = function(touchmenu)
-            UIManager:show(ConfirmBox:new({
-                text = T(cancellation.question, change.path),
-                cancel_text = _("Cancel"),
-                ok_text = cancellation.confirm,
-                ok_callback = function()
-                    notes:cancel(folder, change.path)
-                    touchmenu.item_table = self:unsentItems(folder)
-                    touchmenu:updateItems()
-                end,
-            }))
+            showQuestion(T(state.question, change.path), state.confirm, function()
+                notes:cancel(folder, change.path)
+                touchmenu.item_table = self:unsentItems(folder)
+                touchmenu:updateItems()
+            end)
         end,
     }
 end
@@ -750,26 +742,21 @@ function GitNotes:removeRepository(folder, touchmenu)
     if #notes:unsent(folder) > 0 then
         question = question .. "\n" .. REMOVE_WARNING
     end
-    UIManager:show(ConfirmBox:new({
-        text = question,
-        cancel_text = _("Cancel"),
-        ok_text = _("Remove"),
-        ok_callback = function()
-            local ok, err = config:remove(folder)
-            if ok then
-                touchmenu.item_table = self:menuItems()
-                touchmenu:updateItems()
-                table.remove(touchmenu.item_table_stack)
-            else
-                showText(T(_("Cannot remove the repository: %1"), tostring(err)))
-            end
-        end,
-    }))
+    showQuestion(question, _("Remove"), function()
+        local ok, err = config:remove(folder)
+        if ok then
+            touchmenu.item_table = self:menuItems()
+            touchmenu:updateItems()
+            table.remove(touchmenu.item_table_stack)
+        else
+            showText(T(_("Cannot remove the repository: %1"), tostring(err)))
+        end
+    end)
 end
 
 function GitNotes:newNote(place, typed)
     local dialog
-    dialog = InputDialog:new({
+    dialog = showInput({
         title = _("New note"),
         description = T(_("Folder: %1"), Text.withSlash(place.folder) .. place.relative),
         input = typed or "",
@@ -787,13 +774,6 @@ function GitNotes:newNote(place, typed)
             },
             {
                 {
-                    text = _("Cancel"),
-                    id = "close",
-                    callback = function()
-                        UIManager:close(dialog)
-                    end,
-                },
-                {
                     text = _("Create"),
                     is_enter_default = true,
                     callback = function()
@@ -809,8 +789,6 @@ function GitNotes:newNote(place, typed)
             },
         },
     })
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
 end
 
 function GitNotes:choosePlace(place, typed)
@@ -843,19 +821,14 @@ end
 function GitNotes:deleteNote(note)
     local path, refusal = notes:check(note)
     if path then
-        UIManager:show(ConfirmBox:new({
-            text = T(DELETE_QUESTION, note.relative),
-            cancel_text = _("Cancel"),
-            ok_text = _("Delete"),
-            ok_callback = function()
-                self:leaveDocument()
-                local deleted, reason, detail = notes:delete(note)
-                refreshFiles()
-                if not deleted then
-                    showText(DELETE_REFUSALS[reason] or T(_("Cannot delete the note: %1"), tostring(detail)))
-                end
-            end,
-        }))
+        showQuestion(T(DELETE_QUESTION, note.relative), _("Delete"), function()
+            self:leaveDocument()
+            local deleted, reason, detail = notes:delete(note)
+            refreshFiles()
+            if not deleted then
+                showText(DELETE_REFUSALS[reason] or T(_("Cannot delete the note: %1"), tostring(detail)))
+            end
+        end)
     else
         showText(DELETE_REFUSALS[refusal])
     end
@@ -916,7 +889,6 @@ function GitNotes:openNotes(dir)
             FileManager.instance.file_chooser:changeToPath(real)
         end
     else
-        err.dir = dir
         showText(texts.stop(err, {}))
     end
 end

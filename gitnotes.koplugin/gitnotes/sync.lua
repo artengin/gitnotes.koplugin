@@ -487,10 +487,8 @@ end
 
 local function sendMerge(sync, job, path, change, known)
     local text = sync.fs.readFile(job.notes .. "/" .. path)
-    local answer, err
-    if not text then
-        err = { kind = "refused" }
-    else
+    local answer, err = nil, { kind = "refused" }
+    if text then
         local note = { text = text, base = known.base, commit = change.commit, mode = known.mode }
         answer, err = sync.github:merge(sync.repository, sync.branch, path, note, job.token)
         if answer then
@@ -506,11 +504,9 @@ local function sending(send, otherwise)
         if permitted(job, path) then
             local number = job.sending + 1
             job.outgoing = math.max(job.outgoing, number)
-            local answer, err
+            local answer, err = nil, { kind = "cancelled" }
             if sync.sending(number, job.outgoing) then
                 answer, err = send(sync, job, path, change, known)
-            else
-                err = { kind = "cancelled" }
             end
             if answer then
                 job.sending = number
@@ -631,18 +627,12 @@ local ACTIONS = {
 }
 
 local function knownOf(sync, job, path, entries, taken)
-    local fs, current = sync.fs, job.current
-    local full = job.notes .. "/" .. path
-    local present = fs.mode(full) == "file"
-    local entry = entries[path] or {}
-    return {
-        base = not current.lfs[path] and current.files[path] or nil,
-        file = present and (Blob.file(sync, full) or "") or nil,
-        empty = present and isEmpty(fs, full),
-        remote = entry.sha,
-        mode = entry.mode,
-        twin = not entry.sha and taken[sync.lower(path)] == true,
-    }
+    local current, entry = job.current, entries[path] or {}
+    local base = not current.lfs[path] and current.files[path] or nil
+    local known = Blob.known(sync, job.notes, path, base)
+    known.remote, known.mode = entry.sha, entry.mode
+    known.twin = not entry.sha and taken[sync.lower(path)] == true
+    return known
 end
 
 local function questionsLast(a, b)
@@ -683,8 +673,7 @@ local function deliver(sync, job)
         stop = stop or act(sync, job, item.path, item.change, item.known)
     end
     if not stop and job.tip then
-        local remote, err = fetch(sync, job.tip, job.token, summary)
-        job.remote, stop = remote, err
+        job.remote, stop = fetch(sync, job.tip, job.token, summary)
     end
     return stop
 end
@@ -775,10 +764,7 @@ local function apply(sync, job)
     if next(sync.changes()) and not Plan.isAnotherSource(manifest, current) then
         stop = deliver(sync, job)
     end
-    stop = stop or emptiness(job.remote)
-    if not stop then
-        stop = receive(sync, job, manifest)
-    end
+    stop = stop or emptiness(job.remote) or receive(sync, job, manifest)
     if not stop then
         complete(sync, job)
     end
@@ -808,16 +794,12 @@ function Sync.notesFolder(fs, dir, dataDir)
     local data = fs.realpath(dataDir)
     local err
     if not real then
-        err = { kind = "notes", reason = "create" }
+        err = { kind = "notes", reason = "create", dir = dir }
     elseif not data or startsWith(withSlash(data), withSlash(real)) then
-        err = { kind = "notes", reason = "data" }
+        err = { kind = "notes", reason = "data", dir = dir }
         real = nil
     end
     return real, err
-end
-
-local function isUntouched(sync, files, path, change)
-    return not change.sent and Blob.file(sync, sync.notesDir .. "/" .. path) == files[path]
 end
 
 local function addStopped(sync, summary)
@@ -828,7 +810,8 @@ local function addStopped(sync, summary)
     local manifest = next(changes) and Manifest.read(sync.fs, sync.manifestPath)
     local files = manifest and manifest.files or {}
     for path, change in pairs(changes) do
-        if change.kind ~= "restore" and not named[path] and not isUntouched(sync, files, path, change) then
+        local state = Changes.state(change, Blob.known(sync, sync.notesDir, path, files[path]))
+        if state and state ~= "restore" and not named[path] then
             table.insert(list, { path = path, reason = "stopped" })
         end
     end
@@ -889,12 +872,10 @@ local function shared(options)
         stop = { kind = "offline" }
     else
         local real, err = Sync.notesFolder(options.fs, options.notesDir, options.dataDir)
-        if err then
-            err.dir = options.notesDir
-            stop = err
-        else
+        if real then
             cleanup(options.fs, real, NOTES_TEMPORARY)
         end
+        stop = err
     end
     return stop
 end

@@ -6,7 +6,6 @@ local function repository(name, folder, branch)
     return {
         repository = name,
         branch = branch or "main",
-        notesDir = "/notes/" .. folder,
         tokenPath = "/data/settings/gitnotes." .. folder .. ".token",
     }
 end
@@ -46,10 +45,10 @@ describe("summary stops", function()
         )
     end)
 
-    it("name the folder of their own repository or the folder they were given", function()
+    it("name the folder they were given", function()
         assert.are.equal(
             "Cannot create the notes folder: /notes/work",
-            texts.stop({ kind = "notes", reason = "create" }, {}, WORK)
+            texts.stop({ kind = "notes", reason = "create", dir = "/notes/work" }, {})
         )
         assert.are.equal(
             "The notes folder cannot hold the KOReader data folder: /mnt/ext1",

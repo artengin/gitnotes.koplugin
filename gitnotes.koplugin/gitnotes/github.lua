@@ -127,11 +127,15 @@ local function send(github, request, expected, repository, branch)
     return err or statusError(code, headers, expected, repository, branch), headers
 end
 
+local function commitOf(data)
+    local sha = type(data) == "table" and data.sha
+    return type(sha) == "string" and sha:match(COMMIT) or nil
+end
+
 local function treeOf(data)
     local result, err
     if type(data) == "table" and type(data.tree) == "table" and type(data.truncated) == "boolean" then
-        local commit = type(data.sha) == "string" and data.sha:match(COMMIT) or nil
-        result = { entries = data.tree, truncated = data.truncated, commit = commit }
+        result = { entries = data.tree, truncated = data.truncated, commit = commitOf(data) }
     else
         err = { kind = "response" }
     end
@@ -311,11 +315,6 @@ local function call(github, method, url, token, body)
     local data = not err and github.decode(table.concat(chunks))
     data = type(data) == "table" and data or {}
     return data, err or writeError(code, headers, data.message), code
-end
-
-local function commitOf(data)
-    local sha = type(data) == "table" and data.sha
-    return type(sha) == "string" and sha:match(COMMIT) or nil
 end
 
 local function write(github, method, repository, path, token, body)
