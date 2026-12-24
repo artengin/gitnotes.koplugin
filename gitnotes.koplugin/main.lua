@@ -51,11 +51,17 @@ local EDIT_REFUSALS = {
     source = _("Synchronize the repository first."),
     name = _("This note cannot be edited: files with such a name are not synchronized."),
 }
+local DELETE_REFUSALS = {
+    source = EDIT_REFUSALS.source,
+    name = _("This note is not synchronized because of its name. Delete it in the file manager."),
+}
 local CREATE_REFUSALS = {
     source = EDIT_REFUSALS.source,
     name = _("This name cannot be used for a note. Choose another name."),
     taken = _("A note with this name already exists. Choose another name."),
 }
+local DELETE_QUESTION =
+    _("Delete %1 with its bookmarks and highlights? If it is on GitHub, the next synchronization will delete it there.")
 local WITHOUT_SIZE_QUESTION = true
 local ADD_REPOSITORY = _("Add a repository first.")
 local EMPTY_NOTE = _("An empty note is not sent. If it is on GitHub, the next synchronization will bring it back.")
@@ -106,6 +112,7 @@ local reader = Reader.new({
 local notes = Notes.new({
     config = config,
     fs = System.fs,
+    metadata = System.metadata,
     sha1 = System.sha1,
     lower = System.lower,
 })
@@ -128,7 +135,14 @@ end
 
 local function refreshFiles()
     local manager = fileManager()
-    if manager then
+    local shown = manager and manager.file_chooser.path
+    local dir = shown
+    while dir and not System.fs.realpath(dir) do
+        dir = Text.dirname(dir)
+    end
+    if dir and dir ~= shown then
+        manager.file_chooser:changeToPath(dir)
+    elseif manager then
         manager:onRefresh()
     end
 end
@@ -434,21 +448,27 @@ end
 
 function GitNotes:fileDialogRow(path, is_file)
     local place = is_file and noteOf(path) or not is_file and placeOf(path)
-    return place
-        and {
-            {
-                text = is_file and _("Edit note") or _("New note"),
-                enabled = self.ui.texteditor ~= nil,
-                callback = function()
-                    UIManager:close(self.ui.file_chooser.file_dialog)
-                    if is_file then
-                        self:editNote(place)
-                    else
-                        self:newNote(place)
-                    end
-                end,
-            },
+    local function button(text, enabled, act)
+        return {
+            text = text,
+            enabled = enabled,
+            callback = function()
+                UIManager:close(self.ui.file_chooser.file_dialog)
+                act(self, place)
+            end,
         }
+    end
+    local canEdit = self.ui.texteditor ~= nil
+    local row
+    if is_file then
+        row = {
+            button(_("Edit note"), canEdit, self.editNote),
+            button(_("Delete note"), true, self.deleteNote),
+        }
+    else
+        row = { button(_("New note"), canEdit, self.newNote) }
+    end
+    return place and row
 end
 
 function GitNotes:currentPlace()
@@ -462,13 +482,21 @@ function GitNotes:menuItems()
     local items = {}
     local note = self.ui.document and noteOf(self.ui.document.file)
     if note then
-        table.insert(items, {
-            text = _("Edit note"),
-            enabled = self.ui.texteditor ~= nil,
-            callback = function()
-                self:editNote(note)
-            end,
-        })
+        items = {
+            {
+                text = _("Edit note"),
+                enabled = self.ui.texteditor ~= nil,
+                callback = function()
+                    self:editNote(note)
+                end,
+            },
+            {
+                text = _("Delete note"),
+                callback = function()
+                    self:deleteNote(note)
+                end,
+            },
+        }
     end
     util.arrayAppend(items, {
         {
@@ -695,6 +723,27 @@ function GitNotes:editNote(note)
         self:openEditor(session)
     else
         showText(EDIT_REFUSALS[reason])
+    end
+end
+
+function GitNotes:deleteNote(note)
+    local path, refusal = notes:check(note)
+    if path then
+        UIManager:show(ConfirmBox:new({
+            text = T(DELETE_QUESTION, note.relative),
+            cancel_text = _("Cancel"),
+            ok_text = _("Delete"),
+            ok_callback = function()
+                self:leaveDocument()
+                local deleted, reason, detail = notes:delete(note)
+                refreshFiles()
+                if not deleted then
+                    showText(DELETE_REFUSALS[reason] or T(_("Cannot delete the note: %1"), tostring(detail)))
+                end
+            end,
+        }))
+    else
+        showText(DELETE_REFUSALS[refusal])
     end
 end
 

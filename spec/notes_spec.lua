@@ -18,7 +18,7 @@ local function blob(content)
 end
 
 local function newWorld(files, entry)
-    local w = { files = {}, flushed = 0, onDisk = {} }
+    local w = { files = {}, flushed = 0, onDisk = {}, forgotten = {} }
     local fs = {
         realpath = function(path)
             return path
@@ -70,7 +70,10 @@ local function newWorld(files, entry)
             return not w.failure or nil, w.failure
         end,
         remove = function(path)
-            w.files[path] = nil
+            if not w.failure then
+                w.files[path] = nil
+            end
+            return not w.failure or nil, w.failure
         end,
         rename = function() end,
     }
@@ -97,6 +100,7 @@ local function newWorld(files, entry)
             end,
         },
         settings_dir = "/settings",
+        cache_dir = "/cache",
         fs = fs,
         lower = string.lower,
     })
@@ -122,6 +126,10 @@ local function newWorld(files, entry)
         return w.notes:edit({ file = ROOT .. "/" .. relative, relative = relative, folder = "work" })
     end
 
+    function w.delete(relative)
+        return w.notes:delete({ file = ROOT .. "/" .. relative, relative = relative, folder = "work" })
+    end
+
     function w.create(dir, name)
         return w.notes:create({ folder = "work", relative = dir }, name)
     end
@@ -130,6 +138,11 @@ local function newWorld(files, entry)
     w.notes = Notes.new({
         config = config,
         fs = fs,
+        metadata = {
+            deleted = function(path)
+                table.insert(w.forgotten, { path = path, present = w.files[path] ~= nil })
+            end,
+        },
         lower = string.lower,
         sha1 = function()
             local parts = {}
@@ -417,5 +430,101 @@ describe("closing the editor of a new note", function()
         assert.are.equal("discarded", w.notes:finish(deleted))
         assert.is_nil(w.files[kept.file])
         assert.are.same({ ["Old.md"] = change }, w.changes())
+    end)
+end)
+
+describe("deleting a note", function()
+    it("removes the note, its bookmarks and its copy, and marks it to be deleted on GitHub", function()
+        local w = newWorld({ ["Work/Plan.md"] = "v1", ["Work/Other.md"] = "v1" })
+        local file = ROOT .. "/Work/Plan.md"
+        w.files["/cache/work/Work/Plan.md"] = "copy"
+
+        local deleted, reason = w.delete("Work/Plan.md")
+
+        assert.is_true(deleted)
+        assert.is_nil(reason)
+        assert.is_nil(w.files[file])
+        assert.is_nil(w.files["/cache/work/Work/Plan.md"])
+        assert.are.same({ { path = file, present = true } }, w.forgotten)
+        assert.are.equal("v1", w.files[ROOT .. "/Work/Other.md"])
+        assert.are.same({ ["Work/Plan.md"] = { kind = "deleted", commit = "c1" } }, w.changes())
+    end)
+
+    it("keeps the first commit of a note edited before", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            commit = "c2",
+            changes = { ["Plan.md"] = { kind = "edited", commit = "c1", sent = "s1" } },
+        })
+
+        w.delete("Plan.md")
+
+        assert.are.same({ ["Plan.md"] = { kind = "deleted", commit = "c1", sent = "s1" } }, w.changes())
+    end)
+
+    it("leaves no mark of a note GitHub never had", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, { changes = { ["New.md"] = { kind = "edited", commit = "c1" } } })
+        w.files[ROOT .. "/New.md"] = "text"
+
+        assert.is_true(w.delete("New.md"))
+        assert.is_nil(w.files[ROOT .. "/New.md"])
+        assert.are.same({}, w.changes())
+    end)
+
+    it("marks a new note that may have reached GitHub", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            changes = { ["New.md"] = { kind = "edited", commit = "c1", sent = "s1" } },
+        })
+        w.files[ROOT .. "/New.md"] = "text"
+
+        w.delete("New.md")
+
+        assert.are.same({ ["New.md"] = { kind = "deleted", commit = "c1", sent = "s1" } }, w.changes())
+    end)
+
+    it("does not delete on GitHub a file kept in Git LFS", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+        w.saveManifest(MANIFEST, { lfs = { ["Plan.md"] = true } })
+
+        assert.is_true(w.delete("Plan.md"))
+        assert.are.same({}, w.changes())
+    end)
+
+    it("marks the note by its name in the repository", function()
+        local w = newWorld({ ["Work/Plan.md"] = "v1" })
+        w.files[ROOT .. "/work/plan.md"] = "v1"
+        w.files["/cache/work/work/plan.md"] = "copy"
+
+        w.delete("work/plan.md")
+
+        assert.is_nil(w.files[ROOT .. "/work/plan.md"])
+        assert.is_nil(w.files["/cache/work/work/plan.md"])
+        assert.are.same({ ["Work/Plan.md"] = { kind = "deleted", commit = "c1" } }, w.changes())
+    end)
+
+    it("leaves the note when the notes are from another source or its name is not synchronized", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+        w.files[ROOT .. "/Why?.md"] = "text"
+        assert.are.equal("name", select(2, w.delete("Why?.md")))
+
+        w.saveManifest(MANIFEST, { branch = "draft" })
+        assert.are.equal("source", select(2, w.delete("Plan.md")))
+
+        assert.are.equal("text", w.files[ROOT .. "/Why?.md"])
+        assert.are.equal("v1", w.files[ROOT .. "/Plan.md"])
+        assert.are.same({}, w.forgotten)
+        assert.are.same({}, w.changes())
+    end)
+
+    it("keeps the marks when the file cannot be removed", function()
+        local change = { kind = "edited", commit = "c1" }
+        local w = newWorld({ ["Plan.md"] = "v1" }, { changes = { ["Plan.md"] = change } })
+        w.failure = "Read-only file system"
+
+        local deleted, reason, detail = w.delete("Plan.md")
+
+        assert.is_nil(deleted)
+        assert.are.equal("file", reason)
+        assert.are.equal("Read-only file system", detail)
+        assert.are.same({ ["Plan.md"] = change }, w.changes())
     end)
 end)

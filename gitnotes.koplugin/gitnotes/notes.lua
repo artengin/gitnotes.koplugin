@@ -35,18 +35,26 @@ function Notes.new(options)
     return setmetatable(options, Notes)
 end
 
-function Notes:edit(note)
-    local config, folder = self.config, note.folder
-    local manifest = synchronized(self, folder)
-    local changes = config:changes(folder)
-    local path = manifest and Changes.path(note.relative, manifest.files, changes, self.lower)
-    local session, reason
+function Notes:check(note)
+    local manifest = synchronized(self, note.folder)
+    local path, reason
     if not manifest then
         reason = "source"
-    elseif Paths.isRefused(path) then
-        reason = "name"
     else
-        local previous = changes[path]
+        path = Changes.path(note.relative, manifest.files, self.config:changes(note.folder), self.lower)
+        if Paths.isRefused(path) then
+            path, reason = nil, "name"
+        end
+    end
+    return path, reason, manifest
+end
+
+function Notes:edit(note)
+    local config, folder = self.config, note.folder
+    local path, reason = self:check(note)
+    local session
+    if path then
+        local previous = config:changes(folder)[path]
         session = {
             file = note.file,
             folder = folder,
@@ -57,6 +65,24 @@ function Notes:edit(note)
         config:mark(folder, path, Changes.edited(previous, config:entry(folder).commit))
     end
     return session, reason
+end
+
+function Notes:delete(note)
+    local config, fs, folder = self.config, self.fs, note.folder
+    local path, reason, manifest = self:check(note)
+    local ok, detail
+    if path then
+        self.metadata.deleted(note.file)
+        ok, detail = fs.remove(note.file)
+        reason = not ok and "file" or nil
+    end
+    if ok then
+        local base = not manifest.lfs[path] and manifest.files[path]
+        local previous = config:changes(folder)[path]
+        config:mark(folder, path, Changes.deleted(previous, base, config:entry(folder).commit))
+        fs.remove(config:cachePath(folder) .. "/" .. note.relative)
+    end
+    return ok, reason, detail
 end
 
 function Notes:create(place, name)
