@@ -758,7 +758,7 @@ describe("sync notes folder", function()
 
         for _, dir in ipairs({ "/mnt/ext1", "/mnt/ext1/applications/koreader", "/" }) do
             assert.are.same(
-                { stop = { kind = "notes", reason = "data" }, anonymous = true, skipped = {} },
+                { stop = { kind = "notes", reason = "data", dir = dir }, anonymous = true, skipped = {} },
                 w.sync({ notesDir = dir, dataDir = "." })
             )
         end
@@ -795,10 +795,9 @@ describe("sync notes folder", function()
         w.put("/mnt/ext1", "a file")
         w.tree({ w.entry("Note.md", "x") })
 
-        assert.are.same(
-            { stop = { kind = "notes", reason = "create" }, anonymous = true, skipped = {} },
-            w.sync({ notesDir = "/mnt/ext1/gitnotes" })
-        )
+        local result = w.sync({ notesDir = "/mnt/ext1/gitnotes" })
+
+        assert.are.same({ kind = "notes", reason = "create", dir = "/mnt/ext1/gitnotes" }, result.stop)
     end)
 end)
 
@@ -818,10 +817,13 @@ describe("Sync.notesFolder", function()
         w.aliases["."] = "/mnt/ext1/applications/koreader"
 
         assert.are.same(
-            { nil, { kind = "notes", reason = "data" } },
+            { nil, { kind = "notes", reason = "data", dir = "/mnt/ext1/applications/koreader" } },
             { Sync.notesFolder(w.fs, "/mnt/ext1/applications/koreader", ".") }
         )
-        assert.are.same({ nil, { kind = "notes", reason = "data" } }, { Sync.notesFolder(w.fs, "/mnt/ext1", ".") })
+        assert.are.same(
+            { nil, { kind = "notes", reason = "data", dir = "/mnt/ext1" } },
+            { Sync.notesFolder(w.fs, "/mnt/ext1", ".") }
+        )
     end)
 end)
 
