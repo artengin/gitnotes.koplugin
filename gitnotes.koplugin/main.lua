@@ -46,7 +46,28 @@ local REFUSALS = {
     entry = _("This repository is no longer in the list."),
     taken = _("A folder with this name already exists. Choose another name."),
     unsafe = _("This name cannot be used for a folder. Choose another name."),
-    unsent = _("Send or cancel the changes first."),
+    unsent = _("There are unsent changes. Synchronize to send them, or cancel them in Unsent changes and synchronize."),
+}
+local REMOVE_WARNING = _("The repository has changes that were not synchronized: they will not reach GitHub.")
+local UNSENT_STATES = {
+    edited = _("Edited: %1"),
+    new = _("Created: %1"),
+    deleted = _("Deleted: %1"),
+    restore = _("Cancelled: %1"),
+}
+local CANCELLATIONS = {
+    edited = {
+        question = _("Discard the changes in %1? The next synchronization will replace it with the GitHub version."),
+        confirm = _("Discard"),
+    },
+    new = {
+        question = _("Discard the new note %1? It is only on the reader: the next synchronization will delete it."),
+        confirm = _("Discard"),
+    },
+    deleted = {
+        question = _("Bring %1 back? The next synchronization will download it from GitHub."),
+        confirm = _("Bring back"),
+    },
 }
 local EDIT_REFUSALS = {
     source = _("Synchronize the repository first."),
@@ -616,6 +637,12 @@ function GitNotes:repositoryItems(folder)
             callback = function()
                 self:openNotes(config:notesPath(folder))
             end,
+        },
+        {
+            text = _("Unsent changes"),
+            sub_item_table_func = function()
+                return self:unsentItems(folder)
+            end,
             separator = true,
         },
         {
@@ -685,9 +712,46 @@ function GitNotes:chooseFolder(name, touchmenu)
     end, touchmenu)
 end
 
+function GitNotes:unsentItem(folder, change)
+    local cancellation = CANCELLATIONS[change.state]
+    return {
+        text = T(UNSENT_STATES[change.state], change.path),
+        help_text = change.path,
+        enabled = cancellation ~= nil,
+        keep_menu_open = true,
+        callback = function(touchmenu)
+            UIManager:show(ConfirmBox:new({
+                text = T(cancellation.question, change.path),
+                cancel_text = _("Cancel"),
+                ok_text = cancellation.confirm,
+                ok_callback = function()
+                    notes:cancel(folder, change.path)
+                    touchmenu.item_table = self:unsentItems(folder)
+                    touchmenu:updateItems()
+                end,
+            }))
+        end,
+    }
+end
+
+function GitNotes:unsentItems(folder)
+    local items = {}
+    for _, change in ipairs(notes:unsent(folder)) do
+        table.insert(items, self:unsentItem(folder, change))
+    end
+    if #items == 0 then
+        items = { { text = _("No unsent changes"), enabled = false } }
+    end
+    return items
+end
+
 function GitNotes:removeRepository(folder, touchmenu)
+    local question = T(REMOVE_QUESTION, entryOf(folder).repository, config:notesPath(folder))
+    if #notes:unsent(folder) > 0 then
+        question = question .. "\n" .. REMOVE_WARNING
+    end
     UIManager:show(ConfirmBox:new({
-        text = T(REMOVE_QUESTION, entryOf(folder).repository, config:notesPath(folder)),
+        text = question,
         cancel_text = _("Cancel"),
         ok_text = _("Remove"),
         ok_callback = function()

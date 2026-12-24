@@ -19,7 +19,7 @@
   <a href="#usage">Usage</a>
 </p>
 
-A [KOReader](https://koreader.rocks) plugin that syncs notes from GitHub repositories to your e-reader. Links between notes work, images are in place, and the formatting looks the way you meant it.
+A [KOReader](https://koreader.rocks) plugin that syncs notes from GitHub repositories to your e-reader. Links between notes work, images are in place, and the formatting looks the way you meant it. You can also edit notes on the device, and the changes go back to GitHub.
 
 <div align="center">
 <table>
@@ -46,17 +46,24 @@ KOReader opens `.md` files on its own, but it shows wikilinks, embeds, callouts,
 - **A note is a book.** Bookmarks, highlights, reading progress and a table of contents built from the headings work as in any book.
 - **Reading offline.** Notes are stored on the device, and the network is needed only while synchronizing.
 
+### Editing
+
+- **Edit on the device.** Fix a typo or add a paragraph in the built-in KOReader text editor. The change goes to GitHub with the next synchronization.
+- **New notes and deletion.** Create a note in any folder of a repository or delete one you no longer need.
+- **Editing offline.** Changes wait on the device until the next synchronization. **Unsent changes** shows what is waiting and lets you cancel a change.
+- **Changes on both sides.** If a note was changed on the device and on GitHub in different places, both changes are kept. If they touch the same place, the plugin asks which version to keep.
+
 ### Synchronization
 
-- **One tap.** Tap **Synchronize all**: new and changed files are downloaded, and files deleted from the repository disappear from the device.
+- **One tap.** Tap **Synchronize all**: your changes are sent, new and changed files are downloaded, and files deleted from the repository disappear from the device.
 - **A dropped connection does no harm.** A half-downloaded file never replaces a note, and an interrupted synchronization picks up what is left the next time.
-- **Direct.** Notes go from GitHub straight to the device. No Git is needed on the device.
-- **Any repository.** An Obsidian vault, project documentation, lecture notes or a book. A public repository works right away, a private one needs a read-only token.
+- **Direct.** Notes go straight between GitHub and the device. No Git is needed on the device.
+- **Any repository.** An Obsidian vault, project documentation, lecture notes or a book. A public repository can be read right away. A private repository needs a token, and so does sending changes.
 - **Several repositories.** Each repository has its own folder, branch and token. Synchronize them all at once or one at a time. Links between files work within one repository.
 
 ### Your files
 
-- **Plain files.** Notes are stored on the device as `.md` files with the same structure as in the repository, and the plugin does not change them. KOReader opens them without the plugin too.
+- **Plain files.** Notes are stored on the device as `.md` files with the same structure as in the repository. KOReader opens them without the plugin too.
 - **Bookmarks move along.** Rename a note or move it to another folder without changing its text, and its bookmarks and reading progress are kept.
 
 ## How it differs from copying files
@@ -68,6 +75,7 @@ KOReader opens `.md` files on its own, but it shows wikilinks, embeds, callouts,
 | Wikilinks and links to headings | ✗ | ✓ |
 | Callouts, `==highlights==`, tasks, footnotes | ✗ | ✓ |
 | Images embedded with `![[…]]` | ✗ | ✓ |
+| Edits made on the device go back to GitHub | ✗ | ✓ |
 
 ## Install
 
@@ -96,30 +104,40 @@ Tap the top of the screen to open the KOReader menu, go to the tools tab (the wr
 - **Add repository.** Enter the repository as `owner/name`. This is the end of its address: for `github.com/your-name/notes` enter `your-name/notes`. Then confirm or change the name of its folder.
 - **Branch.** Every repository has its own menu in **Git Notes**. The branch there is already set to `main`. Change it only if the main branch of your repository has another name, such as `master`.
 
-A public repository needs nothing else.
+To read a public repository, nothing else is needed.
 
 All notes are stored in one folder, and every repository gets its own subfolder in it. You can change that folder in the same menu, under **Notes folder**. The folder belongs to the plugin: it overwrites and deletes files there to match the repositories, so do not keep your own files in it.
 
 To stop synchronizing a repository, choose **Remove** in its menu. The repository leaves the list, and its notes stay on the device as plain files.
 
-### Token for a private repository
+### Token
 
-On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Generate a token that has access to one specific repository only, with the permission **Contents: Read-only** and an expiration date. See the [GitHub guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) for details.
+A token is needed for a private repository and for sending changes from the device.
+
+On GitHub, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens**. Generate a token that has access to one specific repository only, with an expiration date and with the permission **Contents: Read-only** to read notes, or **Contents: Read and write** to send changes too. Without the write permission the plugin still downloads notes, and your changes wait on the device. See the [GitHub guide](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token) for details.
 
 Every repository has its own token. There are two ways to give it to the plugin:
 
 - **On the screen.** In the menu of the repository, open **Token**, type or paste the token and tap **Save**.
 - **As a file.** Save the token in a text file named `gitnotes.<folder>.token`, where `<folder>` is the name of the repository folder, and copy it to the `settings` folder inside the KOReader folder on your device. **Status** in the menu of the repository shows the exact file name.
 
-A public repository usually needs no token. Add one only if the plugin says that the GitHub request limit is reached.
+A public repository usually needs no token for reading. Add one to send changes, or if the plugin says that the GitHub request limit is reached.
 
 ## Usage
 
 1. Turn on Wi-Fi.
-2. Tap **Synchronize all**. To synchronize one repository, tap **Synchronize** in its menu. At the end the plugin shows for every repository how many files were downloaded, moved, deleted and skipped.
+2. Tap **Synchronize all**. To synchronize one repository, tap **Synchronize** in its menu. At the end the plugin shows for every repository how many files were sent, downloaded, moved, deleted and skipped.
 3. Tap **Open notes folder** and open a note like any book.
 
 <p align="center"><img src="docs/demo.gif" width="360" alt="Synchronizing two repositories, opening a note and following a link to another note"></p>
+
+### Editing notes
+
+- **Edit.** Open a note and choose **Edit note** in the **Git Notes** menu, or long-press the note in the file manager.
+- **Create.** Choose **New note** in the **Git Notes** menu, or long-press a folder of a repository.
+- **Delete.** **Delete note** is in the same places as **Edit note**.
+- **Send.** Synchronize: your changes go to GitHub first, then new files are downloaded.
+- **Cancel.** **Unsent changes** in the menu of a repository lists what was not sent yet. Tap a change to cancel it: the next synchronization brings back the version from GitHub. A cancelled new note is deleted from the device.
 
 ## What is synchronized
 
@@ -132,12 +150,12 @@ Other files are skipped. So are hidden files and folders, whose names start with
 
 ## Limitations
 
-- Notes are read-only on the device. Editing is planned for the next version.
+- Only `.md` notes can be edited. Deleting, renaming or moving a file in the KOReader file manager is not sent to GitHub: to delete a note, use **Delete note**.
 - Math formulas and Mermaid diagrams are shown as their source text.
 
 ## Security
 
-- The plugin talks only to GitHub and only reads: it cannot change the repository.
+- The plugin talks only to GitHub. It changes a repository only to send what you edited, created or deleted on the device, and only with a token that allows writing.
 - The token is stored on the device as plain text, and the storage of an e-reader is not encrypted. Anyone who connects the device over USB can read the token and the notes. So create the token with the restrictions described above.
 
 ## Feedback

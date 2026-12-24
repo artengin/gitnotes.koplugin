@@ -2489,6 +2489,55 @@ describe("sync of changes made on the reader", function()
         assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
     end)
 
+    it("brings a note deleted on the reader back from GitHub without a token", function()
+        local w = worldWith({ ["Work/Plan.md"] = "v1", ["Other.md"] = "other" })
+        w.token, w.reason = nil, "missing"
+        erase(w, "Work/Plan.md", { kind = "restore" })
+
+        assert.are.same(summary({ anonymous = true, sent = 0, unsent = {}, kept = {}, downloaded = 1 }), w.sync())
+        assert.are.equal("v1", w.read(NOTES .. "/Work/Plan.md"))
+        assert.are.same({}, w.changes)
+        assert.are.same({ "tree", "raw" }, names(w))
+    end)
+
+    it("lets go of a note deleted on the reader and restored when GitHub has it no more", function()
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        erase(w, "Plan.md", { kind = "restore" })
+
+        w.sync()
+
+        assert.is_nil(w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+        assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+    end)
+
+    it("removes a restored note GitHub never had without a token", function()
+        local w = worldWith({ ["Other.md"] = "other" })
+        w.token, w.reason = nil, "missing"
+        edit(w, "Work/New.md", "mine", { kind = "restore" })
+
+        assert.are.same(summary({ anonymous = true, sent = 0, unsent = {}, kept = {}, deleted = 1 }), w.sync())
+        assert.is_nil(w.read(NOTES .. "/Work/New.md"))
+        assert.is_nil(w.fs.mode(NOTES .. "/Work"))
+        assert.are.same({}, w.changes)
+    end)
+
+    it("takes the note of GitHub under a name in another letter case for a restored one", function()
+        for _, caseless in ipairs({ false, true }) do
+            local w = worldWith({ ["Plan.md"] = "v1" }, { caseless = caseless })
+            push(w, { ["plan.md"] = "theirs" })
+            edit(w, "Plan.md", "mine", { kind = "restore" })
+
+            w.sync()
+
+            assert.are.equal("theirs", w.read(NOTES .. "/plan.md"), tostring(caseless))
+            assert.are.same({}, w.changes, tostring(caseless))
+            assert.are.same({ ["plan.md"] = gitSha("theirs") }, w.manifest().files, tostring(caseless))
+            assert.are.same(summary({ anonymous = false }), w.sync(), tostring(caseless))
+        end
+    end)
+
     it("does not name a note that was opened in the editor and left as it was", function()
         local w = worldWith({ ["Plan.md"] = "v1", ["Sent.md"] = "v1", ["Gone.md"] = "v1", ["Mine.md"] = "v1" })
         w.online = false

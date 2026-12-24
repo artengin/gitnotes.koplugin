@@ -528,3 +528,119 @@ describe("deleting a note", function()
         assert.are.same({ ["Plan.md"] = change }, w.changes())
     end)
 end)
+
+describe("unsent changes", function()
+    it("lists by path what differs from the synchronized notes", function()
+        local w = newWorld({ ["Work/Plan.md"] = "v1", ["Gone.md"] = "v1", ["Back.md"] = "v1" }, {
+            changes = {
+                ["Work/Plan.md"] = { kind = "edited", commit = "c1" },
+                ["New.md"] = { kind = "edited", commit = "c1" },
+                ["Gone.md"] = { kind = "deleted", commit = "c1" },
+                ["Back.md"] = { kind = "restore", commit = "c1" },
+            },
+        })
+        w.files[ROOT .. "/Work/Plan.md"] = "v2"
+        w.files[ROOT .. "/New.md"] = "text"
+        w.files[ROOT .. "/Gone.md"] = nil
+
+        assert.are.same({
+            { path = "Back.md", state = "restore" },
+            { path = "Gone.md", state = "deleted" },
+            { path = "New.md", state = "new" },
+            { path = "Work/Plan.md", state = "edited" },
+        }, w.notes:unsent("work"))
+    end)
+
+    it("takes the marks back from notes that have nothing to send", function()
+        local kept = { kind = "edited", commit = "c1" }
+        local w = newWorld({ ["Same.md"] = "v1", ["Lost.md"] = "v1", ["Empty.md"] = "v1", ["Here.md"] = "v1" }, {
+            changes = {
+                ["Same.md"] = { kind = "edited", commit = "c1" },
+                ["Lost.md"] = { kind = "edited", commit = "c1" },
+                ["Empty.md"] = { kind = "edited", commit = "c1" },
+                ["Here.md"] = { kind = "deleted", commit = "c1" },
+                ["New.md"] = kept,
+            },
+        })
+        w.files[ROOT .. "/Lost.md"] = nil
+        w.files[ROOT .. "/Empty.md"] = ""
+        w.files[ROOT .. "/New.md"] = "text"
+
+        assert.are.same({ { path = "New.md", state = "new" } }, w.notes:unsent("work"))
+        assert.are.same({ ["New.md"] = kept }, w.changes())
+    end)
+
+    it("keeps a note with the text of the base when another text may have reached GitHub", function()
+        local change = { kind = "edited", commit = "c1", sent = "s1" }
+        local w = newWorld({ ["Plan.md"] = "v1" }, { changes = { ["Plan.md"] = change } })
+
+        assert.are.same({ { path = "Plan.md", state = "edited" } }, w.notes:unsent("work"))
+        assert.are.same({ ["Plan.md"] = change }, w.changes())
+    end)
+
+    it("lists the changes when the list of synchronized files is lost", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            changes = {
+                ["Plan.md"] = { kind = "edited", commit = "c1" },
+                ["Gone.md"] = { kind = "deleted", commit = "c1" },
+            },
+        })
+        w.files[MANIFEST] = nil
+
+        assert.are.same({
+            { path = "Gone.md", state = "deleted" },
+            { path = "Plan.md", state = "new" },
+        }, w.notes:unsent("work"))
+    end)
+
+    it("lists every mark and keeps it while the notes folder is out of reach", function()
+        local changes = {
+            ["Plan.md"] = { kind = "edited", commit = "c1" },
+            ["New.md"] = { kind = "edited", commit = "c1" },
+            ["Gone.md"] = { kind = "deleted", commit = "c1" },
+            ["Back.md"] = { kind = "restore", commit = "c1" },
+        }
+        local w = newWorld({ ["Plan.md"] = "v1" }, { changes = changes })
+        w.files[ROOT .. "/Plan.md"] = nil
+        w.notes.fs.realpath = function(path)
+            return path ~= ROOT and path or nil
+        end
+
+        assert.are.same({
+            { path = "Back.md", state = "restore" },
+            { path = "Gone.md", state = "deleted" },
+            { path = "New.md", state = "new" },
+            { path = "Plan.md", state = "edited" },
+        }, w.notes:unsent("work"))
+        assert.are.same(changes, w.changes())
+    end)
+
+    it("is an empty list for a repository without changes", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+
+        assert.are.same({}, w.notes:unsent("work"))
+        assert.are.equal(0, w.flushed)
+    end)
+end)
+
+describe("cancelling a change", function()
+    it("leaves the note to the version of GitHub and keeps its file until the synchronization", function()
+        local w = newWorld({ ["Plan.md"] = "v1", ["Gone.md"] = "v1" }, {
+            changes = {
+                ["Plan.md"] = { kind = "edited", commit = "c1", sent = "s1" },
+                ["Gone.md"] = { kind = "deleted", commit = "c1" },
+            },
+        })
+        w.files[ROOT .. "/Plan.md"] = "v2"
+        w.files[ROOT .. "/Gone.md"] = nil
+
+        w.notes:cancel("work", "Plan.md")
+        w.notes:cancel("work", "Gone.md")
+
+        assert.are.equal("v2", w.files[ROOT .. "/Plan.md"])
+        assert.are.same({
+            ["Plan.md"] = { kind = "restore", commit = "c1", sent = "s1" },
+            ["Gone.md"] = { kind = "restore", commit = "c1" },
+        }, w.changes())
+    end)
+end)

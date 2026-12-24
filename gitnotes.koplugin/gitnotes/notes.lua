@@ -115,6 +115,35 @@ function Notes:create(place, name)
     return session, reason, detail
 end
 
+function Notes:unsent(folder)
+    local config, fs = self.config, self.fs
+    local manifest = Manifest.read(fs, config:manifestPath(folder))
+    local files = manifest and manifest.files or {}
+    local root = config:notesPath(folder)
+    local isHidden = fs.realpath(root) == nil
+    local list, idle = {}, {}
+    for path, change in pairs(config:changes(folder)) do
+        local file = root .. "/" .. path
+        local isPresent = fs.mode(file) == "file"
+        local state = Changes.state(change, {
+            base = files[path],
+            file = isPresent and (Blob.file(self, file) or "") or nil,
+            empty = isPresent and fs.size(file) == 0,
+            hidden = isHidden,
+        })
+        table.insert(state and list or idle, { path = path, state = state })
+    end
+    for _, item in ipairs(idle) do
+        config:mark(folder, item.path, nil)
+    end
+    table.sort(list, Text.byPath)
+    return list
+end
+
+function Notes:cancel(folder, path)
+    self.config:mark(folder, path, Changes.restored(self.config:changes(folder)[path]))
+end
+
 function Notes:finish(session)
     local fs, file = self.fs, session.file
     local isEmpty = (fs.size(file) or 0) == 0
