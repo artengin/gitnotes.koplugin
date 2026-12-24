@@ -476,15 +476,21 @@ local function sendDeletion(sync, job, path, _change, known)
     return answer, err
 end
 
+local function permitted(job, path)
+    if not job.token then
+        unsent(job, path, "token")
+    elseif job.denied then
+        unsent(job, path, "denied", job.denied)
+    end
+    return job.token and not job.denied
+end
+
 local function sending(send)
     return function(sync, job, path, change, known)
         local stop
-        if not job.token then
-            unsent(job, path, "token")
-        elseif job.denied then
-            unsent(job, path, "denied", job.denied)
-        else
+        if permitted(job, path) then
             job.sending = job.sending + 1
+            job.outgoing = math.max(job.outgoing, job.sending)
             local answer, err
             if sync.sending(job.sending, job.outgoing) then
                 answer, err = send(sync, job, path, change, known)
@@ -511,6 +517,52 @@ local REQUESTS = {
     delete = sending(sendDeletion),
 }
 
+local function copyPath(sync, job, path)
+    local ending = extension(path)
+    local stem = path:sub(1, #path - #ending) .. " (device " .. sync.today()
+    local result, number = stem .. ")" .. ending, 1
+    while job.taken[sync.lower(result)] or sync.fs.mode(job.notes .. "/" .. result) do
+        number = number + 1
+        result = stem .. " " .. number .. ")" .. ending
+    end
+    return result
+end
+
+local function takeTheirs(sync, job, path, change)
+    sync.mark(path, Changes.restored(change))
+    job.replaced[path] = true
+end
+
+local function keepBoth(sync, job, path, change)
+    local fs = sync.fs
+    local copy = copyPath(sync, job, path)
+    local full = job.notes .. "/" .. copy
+    local text = fs.readFile(job.notes .. "/" .. path)
+    local stop
+    if not text then
+        unsent(job, path, "refused")
+    else
+        local ok, err = fs.writeFile(full, text)
+        if ok then
+            fs.flushDisk()
+            local added = Changes.edited(nil, change.commit)
+            sync.mark(copy, added)
+            takeTheirs(sync, job, path, change)
+            stop = REQUESTS.send(sync, job, copy, added, {})
+        else
+            fs.remove(full)
+            stop = { kind = "file", detail = err }
+        end
+    end
+    return stop
+end
+
+local ANSWERS = {
+    mine = REQUESTS.send,
+    theirs = takeTheirs,
+    both = keepBoth,
+}
+
 local ACTIONS = {
     release = function(sync, _job, path)
         sync.mark(path, nil)
@@ -519,8 +571,18 @@ local ACTIONS = {
         table.insert(job.summary.kept, path)
         sync.mark(path, nil)
     end,
-    conflict = function(_sync, job, path)
-        unsent(job, path, "conflict")
+    conflict = function(sync, job, path, change, known)
+        local stop
+        if permitted(job, path) then
+            local canAsk = not known.twin and not job.current.lfs[path]
+            local act = canAsk and ANSWERS[sync.choose(path)]
+            if act then
+                stop = act(sync, job, path, change, known)
+            else
+                unsent(job, path, "conflict")
+            end
+        end
+        return stop
     end,
     accept = function(sync, job, path, _change, known)
         record(job.current, path, known.remote)
@@ -555,6 +617,11 @@ local function knownOf(sync, job, path, shas, taken)
     }
 end
 
+local function questionsLast(a, b)
+    local isAsked, isAskedNext = a.action == "conflict", b.action == "conflict"
+    return isAskedNext and not isAsked or isAsked == isAskedNext and byPath(a, b)
+end
+
 local function decisions(sync, job, changes)
     local shas, taken, list = {}, {}, {}
     for _, entry in ipairs(job.remote.selected) do
@@ -567,7 +634,8 @@ local function decisions(sync, job, changes)
         local known = knownOf(sync, job, path, shas, taken)
         table.insert(list, { path = path, change = change, known = known, action = Changes.decide(change, known) })
     end
-    table.sort(list, byPath)
+    table.sort(list, questionsLast)
+    job.taken = taken
     return list
 end
 

@@ -73,6 +73,8 @@ local function newWorld(setup)
         renames = {},
         changes = {},
         sending = {},
+        questions = {},
+        answers = {},
         caseless = setup and setup.caseless,
         steps = 0,
         seconds = 0,
@@ -539,6 +541,14 @@ local function newWorld(setup)
             sending = function(n, m)
                 table.insert(w.sending, { n, m })
                 return w.cancelSendingAt ~= n
+            end,
+            choose = function(path)
+                table.insert(w.questions, path)
+                step("choose " .. path)
+                return w.answers[path]
+            end,
+            today = function()
+                return "2026-12-22"
             end,
             repository = "artengin/notes",
             branch = "main",
@@ -2296,6 +2306,7 @@ describe("sync of changes made on the reader", function()
 
         assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
         assert.are.equal(LFS_POINTER, online(w)["Plan.md"])
+        assert.are.same({}, w.questions)
     end)
 
     it("lets go of a restored note that is a Git LFS pointer on GitHub", function()
@@ -2317,6 +2328,7 @@ describe("sync of changes made on the reader", function()
 
         assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
         assert.are.same({ "tree" }, names(w))
+        assert.are.same({}, w.questions)
     end)
 
     it("keeps a note it cannot read for the next time", function()
@@ -2513,6 +2525,217 @@ describe("sync of changes made on the reader", function()
         w.cancelAt = nil
         w.sync()
         assert.are.equal(hash("theirs"), w.commit)
+    end)
+
+    local COPY = "Plan (device 2026-12-22).md"
+
+    local function conflicting(answer, theirs)
+        local w = worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" })
+        push(w, theirs or { ["Plan.md"] = "theirs", ["Other.md"] = "other" })
+        edit(w, "Plan.md", "mine")
+        w.answers["Plan.md"] = answer
+        return w
+    end
+
+    it("sends the text of the reader over the version of GitHub when it is chosen", function()
+        local w = conflicting("mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.same(
+            { "put", "artengin/notes", "main", "Plan.md", "mine", gitSha("theirs"), "TOKEN" },
+            w.github.calls[2]
+        )
+        assert.are.same({ ["Plan.md"] = "mine", ["Other.md"] = "other" }, online(w))
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal(gitSha("mine"), w.manifest().files["Plan.md"])
+        assert.are.same({}, w.changes)
+        assert.are.same({ { 1, 1 } }, w.sending)
+    end)
+
+    it("remembers the choice of the text of the reader until GitHub changes again", function()
+        local w = conflicting("mine")
+        w.github.refusals["Plan.md"] = { kind = "network" }
+        assert.are.equal("network", w.sync().stop.kind)
+
+        w.github.refusals, w.answers = {}, {}
+        assert.are.equal(1, w.sync().sent)
+        assert.are.same({ "Plan.md" }, w.questions)
+
+        w = conflicting("mine")
+        w.github.refusals["Plan.md"] = { kind = "network" }
+        w.sync()
+        push(w, { ["Plan.md"] = "theirs again", ["Other.md"] = "other" })
+        w.github.refusals, w.answers = {}, {}
+        assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+        assert.are.same({ "Plan.md", "Plan.md" }, w.questions)
+        assert.are.equal("theirs again", online(w)["Plan.md"])
+    end)
+
+    it("takes the version of GitHub when it is chosen", function()
+        local w = conflicting("theirs")
+
+        assert.are.same(report({ downloaded = 1 }), w.sync())
+
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal(gitSha("theirs"), w.manifest().files["Plan.md"])
+        assert.are.same({}, w.changes)
+        assert.are.same({ "tree", "blob" }, names(w))
+    end)
+
+    it("does not ask again when the chosen version of GitHub was not downloaded", function()
+        local w = conflicting("theirs")
+        w.github.errors[gitSha("theirs")] = { kind = "network" }
+        assert.are.equal("network", w.sync().stop.kind)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+
+        w.github.errors = {}
+        assert.are.equal(1, w.sync().downloaded)
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+    end)
+
+    it("keeps both versions: the text of the reader goes into a copy next to the note", function()
+        local w = worldWith({ ["Work/Plan.md"] = "v1" })
+        push(w, { ["Work/Plan.md"] = "theirs" })
+        edit(w, "Work/Plan.md", "mine")
+        w.answers["Work/Plan.md"] = "both"
+        local copy = "Work/" .. COPY
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.are.equal("theirs", w.read(NOTES .. "/Work/Plan.md"))
+        assert.are.equal("mine", w.read(NOTES .. "/" .. copy))
+        assertOrder(w.events, "write " .. NOTES .. "/" .. copy, "flush disk", "mark " .. copy .. " edited")
+        assert.are.same({ ["Work/Plan.md"] = "theirs", [copy] = "mine" }, online(w))
+        assert.are.same({ ["Work/Plan.md"] = gitSha("theirs"), [copy] = gitSha("mine") }, w.manifest().files)
+        assert.are.same({}, w.changes)
+    end)
+
+    it("gives the copy a name that is free both on the reader and on GitHub", function()
+        local w = conflicting("both", {
+            ["Plan.md"] = "theirs",
+            ["Other.md"] = "other",
+            ["plan (Device 2026-12-22).md"] = "taken",
+        })
+        w.put(NOTES .. "/Plan (device 2026-12-22 2).md", "taken")
+
+        assert.are.equal(1, w.sync().sent)
+        assert.are.equal("mine", online(w)["Plan (device 2026-12-22 3).md"])
+        assert.are.equal("taken", online(w)["plan (Device 2026-12-22).md"])
+        assert.are.equal("taken", w.read(NOTES .. "/Plan (device 2026-12-22 2).md"))
+    end)
+
+    it("keeps the copy for the next time when GitHub does not take it", function()
+        local w = conflicting("both")
+        w.github.refusals[COPY] = { kind = "denied", detail = "No access" }
+
+        assert.are.same(
+            report({ downloaded = 1, unsent = { { path = COPY, reason = "denied", detail = "No access" } } }),
+            w.sync()
+        )
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("mine", w.read(NOTES .. "/" .. COPY))
+
+        w.github.refusals = {}
+        assert.are.equal(1, w.sync().sent)
+        assert.are.equal("mine", online(w)[COPY])
+        assert.are.same({ "Plan.md" }, w.questions)
+    end)
+
+    it("stops and leaves the note alone when the copy cannot be written", function()
+        local w = conflicting("both")
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == NOTES .. "/" .. COPY
+        end)
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "file", detail = "No space left on device" }, result.stop)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+        assert.is_nil(w.read(NOTES .. "/" .. COPY))
+    end)
+
+    it("asks about a new note whose name is taken on GitHub by another text", function()
+        for answer, texts in pairs({
+            mine = { ["New.md"] = "mine" },
+            theirs = { ["New.md"] = "theirs" },
+            both = { ["New.md"] = "theirs", ["New (device 2026-12-22).md"] = "mine" },
+        }) do
+            local w = worldWith({})
+            push(w, { ["New.md"] = "theirs" })
+            w.drop(MANIFEST)
+            edit(w, "New.md", "mine")
+            w.answers["New.md"] = answer
+
+            assert.is_nil(w.sync().stop, answer)
+            assert.are.same(texts, online(w), answer)
+            for path, content in pairs(texts) do
+                assert.are.equal(content, w.read(NOTES .. "/" .. path), answer)
+            end
+            assert.are.same({}, w.changes, answer)
+        end
+    end)
+
+    it("asks after it has sent the other changes", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
+        push(w, { ["A.md"] = "theirs", ["B.md"] = "b" })
+        edit(w, "A.md", "mine a")
+        edit(w, "B.md", "mine b")
+        w.answers["A.md"] = "mine"
+
+        assert.are.equal(2, w.sync().sent)
+        assertOrder(w.events, "put B.md", "choose A.md", "put A.md")
+        assert.are.same({ { 1, 1 }, { 2, 2 } }, w.sending)
+    end)
+
+    it("does not ask when nothing can be sent", function()
+        local w = conflicting("mine")
+        w.token, w.reason = nil, "missing"
+        assert.are.same({ { path = "Plan.md", reason = "token" } }, w.sync().unsent)
+
+        w = conflicting("mine")
+        edit(w, "Other.md", "mine")
+        w.github.refusals["Other.md"] = { kind = "denied", detail = "No access" }
+        assert.are.equal(2, #w.sync().unsent)
+
+        assert.are.same({}, w.questions)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("loses neither text whatever step the break hits", function()
+        for _, answer in ipairs({ "mine", "theirs", "both" }) do
+            local k, crashed = 1, true
+            while crashed do
+                local w = conflicting(answer)
+                w.crashAt = k
+                crashed = not pcall(w.sync)
+                w.crashAt = nil
+                w.losePower()
+                local at = answer .. ", break at step " .. k
+                assert.is_nil(w.sync().stop, at)
+                local note = answer == "mine" and "mine" or "theirs"
+                assert.are.equal(note, w.read(NOTES .. "/Plan.md"), at)
+                assert.are.equal(note, online(w)["Plan.md"], at)
+                if answer == "both" then
+                    local copies = 0
+                    for path, content in pairs(online(w)) do
+                        if path:match("^Plan %(device") then
+                            copies = copies + 1
+                            assert.are.equal("mine", content, at)
+                            assert.are.equal("mine", w.read(NOTES .. "/" .. path), at)
+                        end
+                    end
+                    assert.is_true(copies > 0, at)
+                end
+                assert.are.same({}, w.changes, at)
+                k = k + 1
+            end
+            assert.is_true(k > 10)
+        end
     end)
 
     it("ends like an uninterrupted run whatever step the break hits", function()
