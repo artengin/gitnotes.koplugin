@@ -384,6 +384,14 @@ describe("summary of a run", function()
         )
     end)
 
+    it("tells how to start with a repository without files to download", function()
+        assert.are.equal(
+            "The repository has no files to download.\n"
+                .. "Add a note to it on GitHub, then you can create notes on the reader.",
+            texts.stop({ kind = "nothing" }, {}, WORK)
+        )
+    end)
+
     it("names the changes left on the reader after a stop", function()
         local left = { { path = "New.md", reason = "stopped" } }
         local text = texts.run({
@@ -398,12 +406,13 @@ describe("summary of a run", function()
             table.concat({
                 "artengin/work",
                 "The repository is empty.",
-                "Add any file to it on GitHub, then notes from the reader can be sent.",
+                "Add a note to it on GitHub, then you can create notes on the reader.",
                 "Changes not synchronized yet: 1",
                 "New.md",
                 "",
                 "artengin/obsidian",
                 "The repository is empty.",
+                "Add a note to it on GitHub, then you can create notes on the reader.",
             }, "\n"),
             text
         )

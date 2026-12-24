@@ -60,6 +60,7 @@ function Summary.new(lang)
         { "stopped", _("Changes not synchronized yet: %1") },
     }
 
+    local ADD_NOTE = _("Add a note to it on GitHub, then you can create notes on the reader.")
     local GITHUB_ANSWER = _("GitHub answered: %1")
 
     local STOPS = {
@@ -80,7 +81,7 @@ function Summary.new(lang)
             return T(text, stop.dir or repository.notesDir)
         end,
         truncated = _("The repository is too large: GitHub sent only part of its file list."),
-        nothing = _("The repository has no files to download."),
+        nothing = _("The repository has no files to download.") .. "\n" .. ADD_NOTE,
         declined = _("Nothing was changed."),
         cancelled = _("Synchronization was stopped."),
         manifest = function(stop)
@@ -100,13 +101,7 @@ function Summary.new(lang)
             end
             return text
         end,
-        empty = function(_stop, summary)
-            local text = _("The repository is empty.")
-            if count(summary.unsent) > 0 then
-                text = text .. "\n" .. _("Add any file to it on GitHub, then notes from the reader can be sent.")
-            end
-            return text
-        end,
+        empty = _("The repository is empty.") .. "\n" .. ADD_NOTE,
         moved = _("The repository has moved or was renamed. Check its name."),
         http = function(stop, summary)
             local text = T(_("GitHub answered with code %1. Try again later."), stop.status)
