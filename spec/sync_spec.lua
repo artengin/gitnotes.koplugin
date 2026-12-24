@@ -55,6 +55,25 @@ local function clockOf(times)
     end
 end
 
+local function lines(text)
+    local result = {}
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+        table.insert(result, line)
+    end
+    return result
+end
+
+local function mergedText(base, mine, theirs)
+    local old, ours, others = lines(base), lines(mine), lines(theirs)
+    local result, possible = {}, #old == #ours and #old == #others
+    for index, line in ipairs(old) do
+        local other = others[index]
+        possible = possible and (ours[index] == line or other == line or ours[index] == other)
+        result[index] = ours[index] == line and other or ours[index]
+    end
+    return possible and table.concat(result, "\n") or nil
+end
+
 local function newWorld(setup)
     local w = {
         files = {},
@@ -438,6 +457,26 @@ local function newWorld(setup)
         table.insert(w.github.calls, { "delete", repository, branch, path, sha, token })
         step("delete " .. path)
         return sent(path, sha)
+    end
+
+    w.history = {}
+    function w.github.merge(_, repository, branch, path, note, token)
+        table.insert(w.github.calls, { "merge", repository, branch, path, note, token })
+        step("merge " .. path)
+        local current
+        for _, item in ipairs(w.github.result.entries) do
+            current = item.path == path and item.sha or current
+        end
+        local text
+        if (w.history[note.commit] or {})[path] == note.base then
+            text = mergedText(w.github.blobs[note.base], note.text, w.github.blobs[current])
+        end
+        local err = w.github.mergeError or not text and { kind = "conflict" } or nil
+        local answer
+        if not err then
+            answer, err = sent(path, current, text)
+        end
+        return answer, err
     end
 
     w.closed = 0
@@ -1872,6 +1911,7 @@ describe("sync of changes made on the reader", function()
         end
         w.tree(entries)
         w.github.result.commit = COMMIT
+        w.history[BASE.commit] = files
         w.saveManifest(files)
         w.token, w.reason = "TOKEN", nil
         return w
@@ -2017,7 +2057,7 @@ describe("sync of changes made on the reader", function()
         assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
         assert.are.equal(gitSha("v1"), w.manifest().files["Plan.md"])
         assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
-        assert.are.same({ "tree", "blob" }, names(w))
+        assert.are.same({ "tree", "merge", "blob" }, names(w))
     end)
 
     it("never replaces an unsent note even without a manifest", function()
@@ -2545,13 +2585,13 @@ describe("sync of changes made on the reader", function()
         assert.are.same({ "Plan.md" }, w.questions)
         assert.are.same(
             { "put", "artengin/notes", "main", "Plan.md", "mine", gitSha("theirs"), "TOKEN" },
-            w.github.calls[2]
+            w.github.calls[3]
         )
         assert.are.same({ ["Plan.md"] = "mine", ["Other.md"] = "other" }, online(w))
         assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
         assert.are.equal(gitSha("mine"), w.manifest().files["Plan.md"])
         assert.are.same({}, w.changes)
-        assert.are.same({ { 1, 1 } }, w.sending)
+        assert.are.same({ { 1, 1 }, { 1, 1 } }, w.sending)
     end)
 
     it("remembers the choice of the text of the reader until GitHub changes again", function()
@@ -2581,7 +2621,7 @@ describe("sync of changes made on the reader", function()
         assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
         assert.are.equal(gitSha("theirs"), w.manifest().files["Plan.md"])
         assert.are.same({}, w.changes)
-        assert.are.same({ "tree", "blob" }, names(w))
+        assert.are.same({ "tree", "merge", "blob" }, names(w))
     end)
 
     it("does not ask again when the chosen version of GitHub was not downloaded", function()
@@ -2689,7 +2729,7 @@ describe("sync of changes made on the reader", function()
 
         assert.are.equal(2, w.sync().sent)
         assertOrder(w.events, "put B.md", "choose A.md", "put A.md")
-        assert.are.same({ { 1, 1 }, { 2, 2 } }, w.sending)
+        assert.are.same({ { 1, 1 }, { 2, 2 }, { 2, 2 } }, w.sending)
     end)
 
     it("does not ask when nothing can be sent", function()
@@ -2736,6 +2776,175 @@ describe("sync of changes made on the reader", function()
             end
             assert.is_true(k > 10)
         end
+    end)
+
+    local OLD, MINE, THEIRS, MERGED = "a\nb\nc", "a\nb\nmine", "theirs\nb\nc", "theirs\nb\nmine"
+
+    local function mergeable()
+        local w = worldWith({ ["Plan.md"] = OLD, ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = THEIRS, ["Other.md"] = "other" })
+        edit(w, "Plan.md", MINE)
+        return w
+    end
+
+    it("merges a note changed on both sides and brings the merged text to the reader", function()
+        local w = mergeable()
+        for _, entry in ipairs(w.github.result.entries) do
+            entry.mode = entry.path == "Plan.md" and "100755" or entry.mode
+        end
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.are.same({
+            "merge",
+            "artengin/notes",
+            "main",
+            "Plan.md",
+            { text = MINE, base = gitSha(OLD), commit = BASE.commit, mode = "100755" },
+            "TOKEN",
+        }, w.github.calls[2])
+        assert.are.same({ "tree", "artengin/notes", hash("commit 1"), "TOKEN" }, w.github.calls[3])
+        assert.are.same({ ["Plan.md"] = MERGED, ["Other.md"] = "other" }, online(w))
+        assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
+        assert.are.equal(gitSha(MERGED), w.manifest().files["Plan.md"])
+        assert.are.same({}, w.changes)
+        assert.are.same({}, w.questions)
+        assert.are.equal(hash("commit 1"), w.commit)
+    end)
+
+    it("remembers the sent text before it forgets the change", function()
+        local w = mergeable()
+        w.github.errors[gitSha(MERGED)] = { kind = "network" }
+
+        assert.are.equal("network", w.sync().stop.kind)
+        assert.are.equal(gitSha(MINE), w.manifest().files["Plan.md"])
+        assert.are.same({}, w.changes)
+        assertOrder(w.events, "merge Plan.md", "write " .. MANIFEST, "mark Plan.md none")
+
+        w.github.errors = {}
+        assert.are.equal(1, w.sync().downloaded)
+        assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("asks when the note was merged but the merged text never reached the reader", function()
+        local w = mergeable()
+        w.github.errors[gitSha(MERGED)] = { kind = "network" }
+        assert.are.equal("network", w.sync().stop.kind)
+
+        w.github.errors = {}
+        edit(w, "Plan.md", "a\nagain\nmine")
+        assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal(MERGED, online(w)["Plan.md"])
+        assert.are.equal("a\nagain\nmine", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("asks instead of merging when an earlier sending may have reached GitHub", function()
+        local w = worldWith({ ["Plan.md"] = OLD, ["Other.md"] = "other" })
+        edit(w, "Plan.md", MINE)
+        w.lostAnswer = true
+        assert.are.equal("timeout", w.sync().stop.kind)
+
+        w.lostAnswer = nil
+        w.put(NOTES .. "/Plan.md", "a\nreader\nc")
+        push(w, { ["Plan.md"] = "theirs\nb\nmine", ["Other.md"] = "other" })
+        assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.same({ "tree", "put", "tree" }, names(w))
+        assert.are.equal("theirs\nb\nmine", online(w)["Plan.md"])
+        assert.are.equal("a\nreader\nc", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("does not merge without a version the note was made from or under a name in another case", function()
+        for _, prepare in ipairs({
+            function(w)
+                w.saveManifest({ ["Other.md"] = gitSha("other") })
+            end,
+            function(w)
+                w.saveManifest({ ["Plan.md"] = gitSha(OLD) }, { lfs = { ["Plan.md"] = true } })
+            end,
+            function(w)
+                w.changes["Plan.md"].commit = nil
+            end,
+            function(w)
+                push(w, { ["plan.md"] = THEIRS, ["Other.md"] = "other" })
+            end,
+        }) do
+            local w = mergeable()
+            prepare(w)
+
+            assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+            assert.are.same({ "tree" }, names(w))
+            assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
+        end
+    end)
+
+    it("leaves the note for the next time without a question when GitHub fails to merge", function()
+        for _, err in ipairs({
+            { kind = "denied", detail = "No access" },
+            { kind = "refused", detail = "Oops" },
+        }) do
+            local w = mergeable()
+            w.github.mergeError = err
+
+            local expected = { { path = "Plan.md", reason = err.kind, detail = err.detail } }
+            assert.are.same(report({ unsent = expected }), w.sync())
+            assert.are.same({}, w.questions)
+            assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
+            assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+
+            w.github.mergeError = nil
+            assert.are.equal(1, w.sync().sent)
+            assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
+        end
+    end)
+
+    it("stops at a network error or a tap while it merges", function()
+        local w = mergeable()
+        w.github.mergeError = { kind = "timeout" }
+        assert.are.equal("timeout", w.sync().stop.kind)
+
+        w = mergeable()
+        w.cancelSendingAt = 1
+        assert.are.equal("cancelled", w.sync().stop.kind)
+        assert.are.same({ "tree" }, names(w))
+
+        assert.are.same({}, w.questions)
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+    end)
+
+    it("merges once more when the answer of GitHub was lost", function()
+        local w = mergeable()
+        w.lostAnswer = true
+        assert.are.equal("timeout", w.sync().stop.kind)
+        assert.are.equal(MERGED, online(w)["Plan.md"])
+        assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
+
+        w.lostAnswer = nil
+        assert.is_nil(w.sync().stop)
+        assert.are.equal(MERGED, online(w)["Plan.md"])
+        assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+        assert.are.same({}, w.questions)
+    end)
+
+    it("ends with the merged text on both sides whatever step the break hits", function()
+        local k, crashed = 1, true
+        while crashed do
+            local w = mergeable()
+            w.crashAt = k
+            crashed = not pcall(w.sync)
+            w.crashAt = nil
+            w.losePower()
+            local at = "break at step " .. k
+            assert.is_nil(w.sync().stop, at)
+            assert.are.equal(MERGED, online(w)["Plan.md"], at)
+            assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"), at)
+            assert.are.same({}, w.changes, at)
+            assert.are.same({}, w.questions, at)
+            k = k + 1
+        end
+        assert.is_true(k > 10)
     end)
 
     it("ends like an uninterrupted run whatever step the break hits", function()
