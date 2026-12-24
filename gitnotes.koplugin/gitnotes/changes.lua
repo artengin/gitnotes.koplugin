@@ -78,6 +78,19 @@ function Changes.path(path, files, changes, lower)
     return exact or alike(files, path, lower) or alike(changes, path, lower) or path
 end
 
+function Changes.state(change, known)
+    local isEdited = known.file and not known.empty and (change.sent or known.file ~= known.base)
+    local state
+    if change.kind == "restore" then
+        state = "restore"
+    elseif change.kind == "deleted" then
+        state = (known.hidden or not known.file) and "deleted" or nil
+    elseif known.hidden or isEdited then
+        state = known.base and "edited" or "new"
+    end
+    return state
+end
+
 function Changes.decide(change, known)
     local base = known.base
     if change.sent and change.sent == known.remote then
