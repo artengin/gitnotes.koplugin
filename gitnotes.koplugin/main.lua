@@ -22,6 +22,7 @@ local Reader = require("gitnotes/reader")
 local Summary = require("gitnotes/summary")
 local Sync = require("gitnotes/sync")
 local System = require("gitnotes/system")
+local Text = require("gitnotes/text")
 local lang = require("gettext").current_lang
 local _ = require("gitnotes/i18n").translator(lang)
 local texts = Summary.new(lang)
@@ -50,8 +51,15 @@ local EDIT_REFUSALS = {
     source = _("Synchronize the repository first."),
     name = _("This note cannot be edited: files with such a name are not synchronized."),
 }
+local CREATE_REFUSALS = {
+    source = EDIT_REFUSALS.source,
+    name = _("This name cannot be used for a note. Choose another name."),
+    taken = _("A note with this name already exists. Choose another name."),
+}
 local WITHOUT_SIZE_QUESTION = true
+local ADD_REPOSITORY = _("Add a repository first.")
 local EMPTY_NOTE = _("An empty note is not sent. If it is on GitHub, the next synchronization will bring it back.")
+local DISCARDED_NOTE = _("The note has no text and was not created.")
 local TOKEN_REFUSALS = {
     empty = _("Enter the token."),
     invalid = TOKEN_INVALID,
@@ -128,6 +136,11 @@ end
 local function noteOf(file)
     local located, note = pcall(reader.locate, reader, file)
     return located and note or nil
+end
+
+local function placeOf(dir)
+    local located, place = pcall(reader.place, reader, dir)
+    return located and place or nil
 end
 
 local function entryOf(folder)
@@ -404,7 +417,7 @@ function GitNotes:init()
     self.ui.menu:registerToMainMenu(self)
     if self.ui.addFileDialogButtons then
         self.ui:addFileDialogButtons("gitnotes", function(file, is_file)
-            return is_file and fileManager().gitnotes:fileButtons(file) or nil
+            return fileManager().gitnotes:fileDialogRow(file, is_file) or nil
         end)
     end
 end
@@ -419,19 +432,30 @@ function GitNotes:addToMainMenu(menu_items)
     }
 end
 
-function GitNotes:fileButtons(file)
-    local note = noteOf(file)
-    return note
+function GitNotes:fileDialogRow(path, is_file)
+    local place = is_file and noteOf(path) or not is_file and placeOf(path)
+    return place
         and {
             {
-                text = _("Edit note"),
+                text = is_file and _("Edit note") or _("New note"),
                 enabled = self.ui.texteditor ~= nil,
                 callback = function()
                     UIManager:close(self.ui.file_chooser.file_dialog)
-                    self:editNote(note)
+                    if is_file then
+                        self:editNote(place)
+                    else
+                        self:newNote(place)
+                    end
                 end,
             },
         }
+end
+
+function GitNotes:currentPlace()
+    local document = self.ui.document
+    local dir = document and util.splitFilePathName(document.file) or self.ui.file_chooser.path
+    local first = config:entries()[1]
+    return placeOf(dir) or first and { file = config:notesPath(first.folder), relative = "", folder = first.folder }
 end
 
 function GitNotes:menuItems()
@@ -444,10 +468,22 @@ function GitNotes:menuItems()
             callback = function()
                 self:editNote(note)
             end,
-            separator = true,
         })
     end
     util.arrayAppend(items, {
+        {
+            text = _("New note"),
+            enabled = self.ui.texteditor ~= nil,
+            callback = function()
+                local place = self:currentPlace()
+                if place then
+                    self:newNote(place)
+                else
+                    showText(ADD_REPOSITORY)
+                end
+            end,
+            separator = true,
+        },
         {
             text = _("Synchronize all"),
             callback = function()
@@ -589,23 +625,95 @@ function GitNotes:removeRepository(folder, touchmenu)
     }))
 end
 
+function GitNotes:newNote(place, typed)
+    local dialog
+    dialog = InputDialog:new({
+        title = _("New note"),
+        description = T(_("Folder: %1"), Text.withSlash(place.folder) .. place.relative),
+        input = typed or "",
+        input_hint = _("Note name"),
+        buttons = {
+            {
+                {
+                    text = _("Choose folder"),
+                    callback = function()
+                        local name = dialog:getInputText()
+                        UIManager:close(dialog)
+                        self:choosePlace(place, name)
+                    end,
+                },
+            },
+            {
+                {
+                    text = _("Cancel"),
+                    id = "close",
+                    callback = function()
+                        UIManager:close(dialog)
+                    end,
+                },
+                {
+                    text = _("Create"),
+                    is_enter_default = true,
+                    callback = function()
+                        local session, reason, detail = notes:create(place, Text.trimmed(dialog:getInputText()))
+                        if session then
+                            UIManager:close(dialog)
+                            self:openEditor(session)
+                        else
+                            showText(CREATE_REFUSALS[reason] or T(_("Cannot create the note: %1"), tostring(detail)))
+                        end
+                    end,
+                },
+            },
+        },
+    })
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function GitNotes:choosePlace(place, typed)
+    UIManager:show(PathChooser:new({
+        select_file = false,
+        show_files = false,
+        path = ffiUtil.realpath(place.file) or ffiUtil.realpath(data_dir),
+        onConfirm = function(path)
+            local chosen = placeOf(path)
+            self:newNote(chosen or place, typed)
+            if not chosen then
+                showText(_("Choose a folder inside a repository."))
+            end
+        end,
+        close_callback = function()
+            self:newNote(place, typed)
+        end,
+    }))
+end
+
 function GitNotes:editNote(note)
     local session, reason = notes:edit(note)
     if session then
-        self.ui.texteditor:quickEditFile(session.file, function()
-            UIManager:nextTick(function()
-                self:finishEditing(session)
-            end)
-        end, WITHOUT_SIZE_QUESTION)
+        self:openEditor(session)
     else
         showText(EDIT_REFUSALS[reason])
     end
 end
 
+function GitNotes:openEditor(session)
+    self.ui.texteditor:quickEditFile(session.file, function()
+        UIManager:nextTick(function()
+            self:finishEditing(session)
+        end)
+    end, WITHOUT_SIZE_QUESTION)
+end
+
 function GitNotes:finishEditing(session)
     local result = notes:finish(session)
-    if result == "changed" and self.ui.document then
+    local document = self.ui.document
+    if result == "changed" and document and noteOf(document.file) then
         self.ui:reloadDocument()
+    elseif result == "discarded" then
+        refreshFiles()
+        showText(DISCARDED_NOTE)
     elseif result == "empty" then
         self:leaveDocument()
         refreshFiles()
@@ -623,7 +731,7 @@ end
 
 function GitNotes:synchronize(entries)
     if #entries == 0 then
-        showText(_("Add a repository first."))
+        showText(ADD_REPOSITORY)
     else
         self:leaveDocument()
         UIManager:nextTick(function()

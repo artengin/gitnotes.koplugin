@@ -152,25 +152,25 @@ local function entryFolder(reader, segment)
     return found
 end
 
-function Reader:locate(file)
-    local note
+function Reader:place(path)
+    local place
     local setting = self.notesDir()
     local notes = setting and self.fs.realpath(setting)
-    local real = notes and self.fs.realpath(file)
+    local real = notes and self.fs.realpath(path)
     local segment, relative
-    if
-        real
-        and extension(real) == "md"
-        and startsWith(real, withSlash(notes))
-        and not startsWith(real, withSlash(self.cacheDir))
-    then
-        segment, relative = real:sub(#withSlash(notes) + 1):match("^([^/]+)/(.+)$")
+    if real and startsWith(real, withSlash(notes)) and not startsWith(withSlash(real), withSlash(self.cacheDir)) then
+        segment, relative = real:sub(#withSlash(notes) + 1):match("^([^/]+)/?(.*)$")
     end
     local folder = segment and entryFolder(self, segment)
     if folder then
-        note = { file = real, notes = withSlash(notes) .. segment, relative = relative, folder = folder }
+        place = { file = real, notes = withSlash(notes) .. segment, relative = relative, folder = folder }
     end
-    return note
+    return place
+end
+
+function Reader:locate(file)
+    local place = self:place(file)
+    return place and extension(place.relative) == "md" and place or nil
 end
 
 function Reader:files(notes)

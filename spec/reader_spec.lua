@@ -340,6 +340,38 @@ describe("reader:locate", function()
     end)
 end)
 
+describe("reader:place", function()
+    it("gives the entry of a folder and its path there", function()
+        local fs = newFs()
+        fs.files["/notes/Work/Ideas/Plan.md"] = "# Plan"
+        local reader = newReader(fs)
+
+        assert.are.same(
+            { file = "/notes/Work/Ideas", notes = "/notes/Work", relative = "Ideas", folder = "work" },
+            reader:place("/notes/Work/Ideas")
+        )
+        assert.are.same(
+            { file = "/notes/Work", notes = "/notes/Work", relative = "", folder = "work" },
+            reader:place("/notes/Work")
+        )
+    end)
+
+    it("skips the notes folder itself, a folder without an entry and the prepared copies", function()
+        local fs = newFs()
+        fs.notes = "/data"
+        fs.folders = { "cache", "work" }
+        fs.files["/data/cache/gitnotes/work/Plan.md"] = "# Plan"
+        fs.files["/data/old/Plan.md"] = "# Plan"
+        fs.files["/data/work/Plan.md"] = "# Plan"
+        local reader = newReader(fs)
+
+        assert.is_nil(reader:place("/data"))
+        assert.is_nil(reader:place("/data/old"))
+        assert.is_nil(reader:place("/data/cache/gitnotes"))
+        assert.is_nil(reader:place("/data/cache/gitnotes/work"))
+    end)
+end)
+
 describe("reader:files", function()
     it("lists the downloaded file types sorted byte by byte for any order of the folder", function()
         local fs = newFs()

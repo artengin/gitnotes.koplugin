@@ -45,7 +45,33 @@ local function newWorld(files, entry)
             table.insert(w.onDisk, path)
             return true
         end,
-        remove = function() end,
+        mode = function(path)
+            local mode = w.files[path] and "file" or nil
+            for file in pairs(w.files) do
+                if file:sub(1, #path + 1) == path .. "/" then
+                    mode = "directory"
+                end
+            end
+            return mode
+        end,
+        dir = function(dir)
+            local names = {}
+            for file in pairs(w.files) do
+                if file:sub(1, #dir + 1) == dir .. "/" then
+                    names[file:sub(#dir + 2):match("^[^/]+")] = true
+                end
+            end
+            return pairs(names)
+        end,
+        writeFile = function(path, text)
+            if not w.failure then
+                w.files[path] = text
+            end
+            return not w.failure or nil, w.failure
+        end,
+        remove = function(path)
+            w.files[path] = nil
+        end,
         rename = function() end,
     }
     local values = {
@@ -94,6 +120,10 @@ local function newWorld(files, entry)
 
     function w.edit(relative)
         return w.notes:edit({ file = ROOT .. "/" .. relative, relative = relative, folder = "work" })
+    end
+
+    function w.create(dir, name)
+        return w.notes:create({ folder = "work", relative = dir }, name)
     end
 
     w.saveManifest(MANIFEST)
@@ -247,5 +277,145 @@ describe("closing the editor", function()
         assert.are.equal("empty", w.notes:finish(emptied))
         assert.are.equal("empty", w.notes:finish(deleted))
         assert.are.same({}, w.changes())
+    end)
+end)
+
+describe("creating a note", function()
+    it("makes an empty file and marks it before the editor", function()
+        local w = newWorld({ ["Work/Plan.md"] = "v1" })
+
+        local session, reason = w.create("Work", "New idea")
+
+        assert.is_nil(reason)
+        assert.are.equal(ROOT .. "/Work/New idea.md", session.file)
+        assert.are.equal("", w.files[session.file])
+        assert.are.same({ ["Work/New idea.md"] = { kind = "edited", commit = "c1" } }, w.changes())
+    end)
+
+    it("makes a note at the root of the repository", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+
+        assert.are.equal(ROOT .. "/New.md", w.create("", "New").file)
+    end)
+
+    it("takes a name written with the extension", function()
+        for _, name in ipairs({ "New.md", "New.MD" }) do
+            local w = newWorld({ ["Plan.md"] = "v1" })
+
+            assert.are.equal(ROOT .. "/New.md", w.create("", name).file)
+        end
+    end)
+
+    it("refuses a name the synchronization would skip or another folder", function()
+        for _, name in ipairs({ "", ".md", ".hidden", "Why?", "Draw.excalidraw", "a/b", "../b", ("a"):rep(253) }) do
+            local w = newWorld({ ["Plan.md"] = "v1" })
+
+            local session, reason = w.create("", name)
+
+            assert.is_nil(session, name)
+            assert.are.equal("name", reason, name)
+            assert.are.same({}, w.changes(), name)
+        end
+    end)
+
+    it("refuses a name taken in any letter case", function()
+        local w = newWorld({ ["Work/Plan.md"] = "v1", ["Work/Lost.md"] = "v1" }, {
+            changes = { ["Work/Sent.md"] = { kind = "edited", commit = "c1" } },
+        })
+        w.files[ROOT .. "/Work/Lost.md"] = nil
+        w.files[ROOT .. "/Work/Own.md"] = "own"
+        w.files[ROOT .. "/Work/Sent.md"] = "new"
+
+        for _, name in ipairs({ "plan", "lost", "own", "sent" }) do
+            local session, reason = w.create("Work", name)
+
+            assert.is_nil(session, name)
+            assert.are.equal("taken", reason, name)
+        end
+        assert.are.equal("v1", w.files[ROOT .. "/Work/Plan.md"])
+        assert.are.equal("own", w.files[ROOT .. "/Work/Own.md"])
+    end)
+
+    it("keeps the name of an edited note taken when its file is gone", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            changes = { ["Plan.md"] = { kind = "edited", commit = "c1" } },
+        })
+        w.files[ROOT .. "/Plan.md"] = nil
+
+        assert.are.equal("taken", select(2, w.create("", "Plan")))
+    end)
+
+    it("makes a note not sent yet again under the name it was marked with", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            changes = { ["New.md"] = { kind = "edited", commit = "c1" } },
+        })
+
+        assert.are.equal(ROOT .. "/New.md", w.create("", "new").file)
+        assert.are.same({ ["New.md"] = { kind = "edited", commit = "c1" } }, w.changes())
+    end)
+
+    it("refuses a folder the synchronization would skip", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+
+        assert.are.equal("name", select(2, w.create(".drafts", "New")))
+        assert.are.same({}, w.changes())
+    end)
+
+    it("puts a deleted note back under its name in the repository", function()
+        local w = newWorld({ ["Plan.md"] = "v1" }, {
+            commit = "c2",
+            changes = { ["Plan.md"] = { kind = "deleted", commit = "c1" } },
+        })
+        w.files[ROOT .. "/Plan.md"] = nil
+
+        assert.are.equal(ROOT .. "/Plan.md", w.create("", "plan").file)
+        assert.are.same({ ["Plan.md"] = { kind = "edited", commit = "c1" } }, w.changes())
+    end)
+
+    it("needs a synchronization when the notes are from another source or were never synchronized", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+        w.saveManifest(MANIFEST, { branch = "draft" })
+        assert.are.equal("source", select(2, w.create("", "New")))
+
+        w.files[MANIFEST] = nil
+        assert.are.equal("source", select(2, w.create("", "New")))
+        assert.are.same({}, w.changes())
+    end)
+
+    it("leaves no mark when the file cannot be written", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+        w.failure = "Read-only file system"
+
+        local session, reason, detail = w.create("", "New")
+
+        assert.is_nil(session)
+        assert.are.equal("file", reason)
+        assert.are.equal("Read-only file system", detail)
+        assert.are.same({}, w.changes())
+    end)
+end)
+
+describe("closing the editor of a new note", function()
+    it("keeps the note with a text", function()
+        local w = newWorld({ ["Plan.md"] = "v1" })
+        local session = w.create("", "New")
+        w.files[session.file] = "text"
+
+        assert.are.equal("changed", w.notes:finish(session))
+        assert.are.same({ session.file }, w.onDisk)
+        assert.are.same({ ["New.md"] = { kind = "edited", commit = "c1" } }, w.changes())
+    end)
+
+    it("leaves nothing of a note without a text", function()
+        local change = { kind = "deleted", commit = "c1" }
+        local w = newWorld({ ["Plan.md"] = "v1", ["Old.md"] = "v1" }, { changes = { ["Old.md"] = change } })
+        w.files[ROOT .. "/Old.md"] = nil
+        local kept, deleted = w.create("", "New"), w.create("", "Old")
+        w.files[deleted.file] = nil
+
+        assert.are.equal("discarded", w.notes:finish(kept))
+        assert.are.equal("discarded", w.notes:finish(deleted))
+        assert.is_nil(w.files[kept.file])
+        assert.are.same({ ["Old.md"] = change }, w.changes())
     end)
 end)
