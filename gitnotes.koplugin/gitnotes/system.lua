@@ -62,6 +62,7 @@ return {
     },
     metadata = {
         deleted = function(path)
+            require("ui/widget/booklist").resetBookInfoCache(path)
             require("docsettings").updateLocation(path)
             require("readhistory"):fileDeleted(path)
             require("readcollection"):removeItem(path)

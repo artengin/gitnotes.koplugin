@@ -70,3 +70,41 @@ describe("system fs", function()
         assert.are.equal("text", text)
     end)
 end)
+
+describe("system metadata", function()
+    local STUBS = { "ui/widget/booklist", "docsettings", "readhistory", "readcollection" }
+
+    after_each(function()
+        for _, names in ipairs({ MODULES, STUBS, { "gitnotes/system" } }) do
+            for _, name in ipairs(names) do
+                package.loaded[name] = nil
+            end
+        end
+    end)
+
+    it("forgets a deleted note everywhere KOReader remembers it", function()
+        local forgotten = {}
+        local function forget(place)
+            return function(...)
+                forgotten[place] = select(select("#", ...), ...)
+            end
+        end
+        for _, name in ipairs(MODULES) do
+            package.loaded[name] = {}
+        end
+        package.loaded["gitnotes/system"] = nil
+        package.loaded["ui/widget/booklist"] = { resetBookInfoCache = forget("list") }
+        package.loaded["docsettings"] = { updateLocation = forget("sidecar") }
+        package.loaded["readhistory"] = { fileDeleted = forget("history") }
+        package.loaded["readcollection"] = { removeItem = forget("collections") }
+
+        require("gitnotes/system").metadata.deleted("/notes/A.md")
+
+        assert.are.same({
+            list = "/notes/A.md",
+            sidecar = "/notes/A.md",
+            history = "/notes/A.md",
+            collections = "/notes/A.md",
+        }, forgotten)
+    end)
+end)
