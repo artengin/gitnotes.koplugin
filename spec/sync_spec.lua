@@ -2538,9 +2538,12 @@ describe("sync of changes made on the reader", function()
         end
     end)
 
-    it("does not name a note that was opened in the editor and left as it was", function()
+    it("does not name a note that has nothing to send", function()
         local w = worldWith({ ["Plan.md"] = "v1", ["Sent.md"] = "v1", ["Gone.md"] = "v1", ["Mine.md"] = "v1" })
         w.online = false
+        edit(w, "Empty.md", "")
+        edit(w, "Lost.md", "lost")
+        w.drop(NOTES .. "/Lost.md")
         edit(w, "Plan.md", "v1")
         edit(w, "Sent.md", "v1", { sent = gitSha("sent") })
         edit(w, "Mine.md", "mine")
@@ -2553,6 +2556,30 @@ describe("sync of changes made on the reader", function()
             { path = "New.md", reason = "stopped" },
             { path = "Sent.md", reason = "stopped" },
         }, w.sync().unsent)
+    end)
+
+    it("names the same changes as the list of unsent changes", function()
+        local w = worldWith({ ["Emptied.md"] = "v1", ["Lost.md"] = "v1", ["Back.md"] = "v1", ["Gone.md"] = "v1" })
+        w.online = false
+        edit(w, "Emptied.md", "")
+        edit(w, "Lost.md", "mine")
+        w.drop(NOTES .. "/Lost.md")
+        erase(w, "Back.md")
+        w.put(NOTES .. "/Back.md", "back")
+        erase(w, "Gone.md")
+
+        assert.are.same({ { path = "Gone.md", reason = "stopped" } }, w.sync().unsent)
+
+        w.drop(MANIFEST)
+        assert.are.same({ { path = "Gone.md", reason = "stopped" } }, w.sync().unsent)
+    end)
+
+    it("names a new note when the folder of the repository is out of reach", function()
+        local w = worldWith({ ["Plan.md"] = "v1" })
+        w.online = false
+        edit(w, "New.md", "new")
+
+        assert.are.same({ { path = "New.md", reason = "stopped" } }, w.sync({ notesDir = "/missing" }).unsent)
     end)
 
     it("says nothing of unsent changes when every note opened in the editor was left as it was", function()

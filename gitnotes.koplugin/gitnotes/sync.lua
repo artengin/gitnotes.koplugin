@@ -631,18 +631,12 @@ local ACTIONS = {
 }
 
 local function knownOf(sync, job, path, entries, taken)
-    local fs, current = sync.fs, job.current
-    local full = job.notes .. "/" .. path
-    local present = fs.mode(full) == "file"
-    local entry = entries[path] or {}
-    return {
-        base = not current.lfs[path] and current.files[path] or nil,
-        file = present and (Blob.file(sync, full) or "") or nil,
-        empty = present and isEmpty(fs, full),
-        remote = entry.sha,
-        mode = entry.mode,
-        twin = not entry.sha and taken[sync.lower(path)] == true,
-    }
+    local current, entry = job.current, entries[path] or {}
+    local base = not current.lfs[path] and current.files[path] or nil
+    local known = Blob.known(sync, job.notes, path, base)
+    known.remote, known.mode = entry.sha, entry.mode
+    known.twin = not entry.sha and taken[sync.lower(path)] == true
+    return known
 end
 
 local function questionsLast(a, b)
@@ -816,10 +810,6 @@ function Sync.notesFolder(fs, dir, dataDir)
     return real, err
 end
 
-local function isUntouched(sync, files, path, change)
-    return not change.sent and Blob.file(sync, sync.notesDir .. "/" .. path) == files[path]
-end
-
 local function addStopped(sync, summary)
     local named, list, changes = {}, summary.unsent or {}, sync.changes()
     for _, item in ipairs(list) do
@@ -828,7 +818,8 @@ local function addStopped(sync, summary)
     local manifest = next(changes) and Manifest.read(sync.fs, sync.manifestPath)
     local files = manifest and manifest.files or {}
     for path, change in pairs(changes) do
-        if change.kind ~= "restore" and not named[path] and not isUntouched(sync, files, path, change) then
+        local state = Changes.state(change, Blob.known(sync, sync.notesDir, path, files[path]))
+        if state and state ~= "restore" and not named[path] then
             table.insert(list, { path = path, reason = "stopped" })
         end
     end
