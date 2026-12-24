@@ -80,6 +80,10 @@ local function rejection(entry)
     return reason
 end
 
+function Paths.isRefused(path)
+    return rejection({ path = path, size = 0 }) ~= nil
+end
+
 function Paths.select(entries, lower)
     local candidates, selected, skipped = {}, {}, {}
     for _, entry in ipairs(entries) do

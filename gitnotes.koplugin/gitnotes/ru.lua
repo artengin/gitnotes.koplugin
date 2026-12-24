@@ -106,6 +106,10 @@ return {
     ["This repository is already in the list."] = "Этот репозиторий уже есть в списке.",
     ["This repository is no longer in the list."] = "Этого репозитория больше нет в списке.",
     ["Send or cancel the changes first."] = "Сначала отправьте или отмените изменения.",
+    ["Edit note"] = "Править заметку",
+    ["Synchronize the repository first."] = "Сначала синхронизируйте репозиторий.",
+    ["This note cannot be edited: files with such a name are not synchronized."] = "Эту заметку нельзя править: файлы с таким именем не синхронизируются.",
+    ["An empty note is not sent. If it is on GitHub, the next synchronization will bring it back."] = "Пустая заметка не отправляется. Если она есть в GitHub, следующая синхронизация её вернёт.",
     ["Remove %1 from the list? Its notes stay in %2. Delete that folder in the file manager if not needed."] = "Удалить %1 из списка? Его заметки останутся в %2. Если они не нужны, удалите эту папку в файловом менеджере.",
     ["Cannot remove the repository: %1"] = "Не удалось удалить репозиторий: %1",
 }
