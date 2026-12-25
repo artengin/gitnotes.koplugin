@@ -135,7 +135,7 @@ A public repository usually needs no token for reading. Add one to send changes,
 
 - **Edit.** Open a note and choose **Edit note** in the **Git Notes** menu, or long-press the note in the file manager.
 - **Create.** Choose **New note** in the **Git Notes** menu, or long-press a folder of a repository.
-- **Delete.** **Delete note** is in the same places as **Edit note**.
+- **Delete.** **Delete note** is in the same places as **Edit note**. The delete button that KOReader shows at the end of a note does the same.
 - **Send.** Synchronize: your changes go to GitHub first, then new files are downloaded.
 - **Cancel.** **Unsent changes** in the menu of a repository lists what was not sent yet. Tap a change to cancel it: the next synchronization brings back the version from GitHub. A cancelled new note is deleted from the device.
 
