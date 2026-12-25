@@ -110,7 +110,7 @@ return {
     ["No unsent changes"] = "Неотправленных изменений нет",
     ["Edited: %1"] = "Изменено: %1",
     ["Created: %1"] = "Создано: %1",
-    ["Cancelled: %1"] = "Отменено: %1",
+    ["To be undone: %1"] = "Отменится: %1",
     ["Discard the changes in %1? The next synchronization will replace it with the GitHub version."] = "Отказаться от изменений в %1? Следующая синхронизация заменит заметку версией из GitHub.",
     ["Discard the new note %1? It is only on the reader: the next synchronization will delete it."] = "Отказаться от новой заметки %1? Она есть только на ридере: следующая синхронизация её удалит.",
     ["Discard"] = "Отказаться",

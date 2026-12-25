@@ -65,7 +65,7 @@ local UNSENT_STATES = {
         question = _("Bring %1 back? The next synchronization will download it from GitHub."),
         confirm = _("Bring back"),
     },
-    restore = { label = _("Cancelled: %1") },
+    restore = { label = _("To be undone: %1") },
 }
 local EDIT_REFUSALS = {
     source = _("Synchronize the repository first."),
