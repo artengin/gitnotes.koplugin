@@ -114,6 +114,8 @@ To stop synchronizing a repository, choose **Remove** in its menu. The repositor
 - **Delete.** **Delete note** is in the same places as **Edit note**. The delete button that KOReader shows at the end of a note does the same.
 - **Cancel.** **Unsent changes** in the menu of a repository lists what was not sent yet. Tap a change to cancel it: the next synchronization brings back the version from GitHub. A cancelled new note is deleted from the device then too.
 
+<p align="center"><img src="docs/editing.gif" width="360" alt="Editing a note: a new list item, saving and sending it to GitHub"></p>
+
 ## What is synchronized
 
 - Notes: `md`.
