@@ -496,11 +496,26 @@ function GitNotes:init()
     if css then
         reader:styleNotes(self.ui.styletweak, document.file, css)
     end
+    if document then
+        self:replaceDeletion(self.ui.status)
+    end
     self.ui.menu:registerToMainMenu(self)
     if self.ui.addFileDialogButtons then
         self.ui:addFileDialogButtons("gitnotes", function(file, is_file)
             return fileManager().gitnotes:fileDialogRow(file, is_file) or nil
         end)
+    end
+end
+
+function GitNotes:replaceDeletion(status)
+    local deleteFile = status.deleteFile
+    status.deleteFile = function(...)
+        local note = noteOf(status.document.file)
+        if note then
+            self:deleteNote(note)
+        else
+            deleteFile(...)
+        end
     end
 end
 
