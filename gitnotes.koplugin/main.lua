@@ -83,6 +83,7 @@ local CREATE_REFUSALS = {
 local DELETE_QUESTION =
     _("Delete %1 with its bookmarks and highlights? If it is on GitHub, the next synchronization will delete it there.")
 local CONFLICT_QUESTION = _("%1 is different on the reader and on GitHub. Which version should stay?")
+local MERGE_HINT = _("With a token that has write access the plugin will try to merge both versions.")
 local REPLACE_QUESTION = _("Replace %1 with the version from GitHub? The changes made on the reader will be lost.")
 local WITHOUT_SIZE_QUESTION = true
 local ADD_REPOSITORY = _("Add a repository first.")
@@ -219,7 +220,7 @@ local function repositoryOf(entry)
     }
 end
 
-local function askVersion(question)
+local function askVersion(question, sendable)
     local routine = coroutine.running()
     local dialog
     local function answering(answer)
@@ -228,11 +229,15 @@ local function askVersion(question)
             coroutine.resume(routine, answer)
         end
     end
+    local mine = { text = _("Mine"), callback = answering("mine") }
+    if not sendable then
+        mine = { text = _("Keep mine"), callback = answering("keep") }
+    end
     dialog = ButtonDialog:new({
         title = question,
         buttons = {
             {
-                { text = _("Mine"), callback = answering("mine") },
+                mine,
                 { text = _("From GitHub"), callback = answering("theirs") },
             },
             {
@@ -248,12 +253,15 @@ local function askVersion(question)
     return coroutine.yield()
 end
 
-local function chooseVersion(repository, path)
+local function chooseVersion(repository, path, sendable)
     local question = repository .. "\n" .. T(CONFLICT_QUESTION, path)
+    if not sendable then
+        question = question .. "\n\n" .. MERGE_HINT
+    end
     local warning = repository .. "\n" .. T(REPLACE_QUESTION, path)
     local answer
     repeat
-        answer = askVersion(question)
+        answer = askVersion(question, sendable)
     until answer ~= "theirs" or Trapper:confirm(warning, _("Cancel"), _("Replace"))
     return answer
 end
@@ -290,9 +298,9 @@ local function synchronize(entries)
         sending = function(n, m)
             return Trapper:info(current .. "\n" .. T(_("Sending changes: %1 of %2"), n, m))
         end,
-        choose = function(path)
+        choose = function(path, sendable)
             PluginShare.pause_auto_suspend = paused
-            local answer = chooseVersion(current, path)
+            local answer = chooseVersion(current, path, sendable)
             PluginShare.pause_auto_suspend = true
             Trapper:info(current .. "\n" .. _("Synchronizing…"))
             return answer

@@ -4,7 +4,7 @@ local DECISIONS = {}
 
 local function changed(change, kind, commit)
     local previous = change or { commit = commit }
-    return { kind = kind, commit = previous.commit, sent = previous.sent }
+    return { kind = kind, commit = previous.commit, sent = previous.sent, seen = previous.seen }
 end
 
 local function alike(names, path, lower)
@@ -71,6 +71,12 @@ end
 
 function Changes.restored(change)
     return changed(change, "restore")
+end
+
+function Changes.kept(change, seen)
+    local result = changed(change, change.kind)
+    result.seen = seen
+    return result
 end
 
 function Changes.path(path, files, changes, lower)

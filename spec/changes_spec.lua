@@ -61,6 +61,19 @@ describe("changes of a note", function()
 
         assert.are.same({ kind = "edited", commit = "c1" }, change)
     end)
+
+    it("remember the version of GitHub the text of the reader was kept over", function()
+        local change = { kind = "edited", commit = "c1", sent = "s1" }
+
+        assert.are.same({ kind = "edited", commit = "c1", sent = "s1", seen = THEIRS }, Changes.kept(change, THEIRS))
+        assert.are.same({ kind = "edited", commit = "c1", sent = "s1" }, change)
+    end)
+
+    it("keep the remembered version of GitHub when the note is edited again", function()
+        local change = { kind = "edited", commit = "c1", seen = THEIRS }
+
+        assert.are.same({ kind = "edited", commit = "c1", seen = THEIRS }, Changes.edited(change, "c2"))
+    end)
 end)
 
 describe("changes.path", function()
