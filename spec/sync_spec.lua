@@ -1,3 +1,4 @@
+local Changes = require("gitnotes/changes")
 local Manifest = require("gitnotes/manifest")
 local Sync = require("gitnotes/sync")
 
@@ -93,6 +94,7 @@ local function newWorld(setup)
         changes = {},
         sending = {},
         questions = {},
+        offered = {},
         answers = {},
         caseless = setup and setup.caseless,
         steps = 0,
@@ -581,8 +583,9 @@ local function newWorld(setup)
                 table.insert(w.sending, { n, m })
                 return w.cancelSendingAt ~= n
             end,
-            choose = function(path)
+            choose = function(path, sendable)
                 table.insert(w.questions, path)
+                table.insert(w.offered, sendable)
                 step("choose " .. path)
                 return w.answers[path]
             end,
@@ -2256,6 +2259,17 @@ describe("sync of changes made on the reader", function()
         assert.are.equal("edited", w.changes["B.md"].kind)
     end)
 
+    it("counts a note GitHub refused among the changes it has tried to send", function()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
+        edit(w, "A.md", "mine a")
+        edit(w, "B.md", "mine b")
+        w.github.refusals["A.md"] = { kind = "refused" }
+
+        w.sync()
+
+        assert.are.same({ { 1, 2 }, { 2, 2 } }, w.sending)
+    end)
+
     it("goes on after GitHub refused one note", function()
         local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b" })
         edit(w, "A.md", "mine a")
@@ -2821,18 +2835,364 @@ describe("sync of changes made on the reader", function()
         assert.are.same({ { 1, 1 }, { 2, 2 }, { 2, 2 } }, w.sending)
     end)
 
-    it("does not ask when nothing can be sent", function()
-        local w = conflicting("mine")
+    local OLD, MINE, THEIRS, MERGED = "a\nb\nc", "a\nb\nmine", "theirs\nb\nc", "theirs\nb\nmine"
+
+    local function mergeable()
+        local w = worldWith({ ["Plan.md"] = OLD, ["Other.md"] = "other" })
+        push(w, { ["Plan.md"] = THEIRS, ["Other.md"] = "other" })
+        edit(w, "Plan.md", MINE)
+        return w
+    end
+
+    local function anonymous(w)
         w.token, w.reason = nil, "missing"
-        assert.are.same({ { path = "Plan.md", reason = "token" } }, w.sync().unsent)
+        return w
+    end
 
-        w = conflicting("mine")
-        edit(w, "Other.md", "mine")
-        w.github.refusals["Other.md"] = { kind = "denied", detail = "No access" }
-        assert.are.equal(2, #w.sync().unsent)
+    it("keeps the text of the reader without a token until GitHub changes the note again", function()
+        local w = anonymous(conflicting("keep", { ["Plan.md"] = "theirs", ["Other.md"] = "newer" }))
+        local kept = report({ anonymous = true, unsent = { { path = "Plan.md", reason = "kept" } } })
 
-        assert.are.same({}, w.questions)
+        local first = w.sync()
+
+        kept.downloaded = 1
+        assert.are.same(kept, first)
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.same({ false }, w.offered)
         assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("newer", w.read(NOTES .. "/Other.md"))
+        assert.are.equal(gitSha("v1"), w.manifest().files["Plan.md"])
+        assert.are.same({ ["Plan.md"] = change("edited", { seen = gitSha("theirs") }) }, w.changes)
+        assert.are.same({ "tree", "raw" }, names(w))
+
+        w.answers = {}
+        kept.downloaded = 0
+        assert.are.same(kept, w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    local DENIED = { kind = "denied", detail = "No access" }
+
+    local function readOnly(w)
+        w.github.mergeError = DENIED
+        w.github.refusals = setmetatable({}, {
+            __index = function()
+                return DENIED
+            end,
+        })
+        return w
+    end
+
+    local function writable(w)
+        w.token, w.reason = "TOKEN", nil
+        w.github.mergeError, w.github.refusals = nil, {}
+        return w
+    end
+
+    local function reedit(w, path, content)
+        w.put(NOTES .. "/" .. path, content)
+        w.changes[path] = Changes.edited(w.changes[path], "c9")
+    end
+
+    it("takes the version of GitHub without a token when it is chosen", function()
+        local w = anonymous(conflicting("theirs", { ["Plan.md"] = "theirs", ["Other.md"] = "newer" }))
+
+        assert.are.same(report({ anonymous = true, downloaded = 2 }), w.sync())
+
+        assert.are.same({ false }, w.offered)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal(gitSha("theirs"), w.manifest().files["Plan.md"])
+        assert.are.same({}, w.changes)
+    end)
+
+    it("keeps both versions without a token and leaves the copy on the reader", function()
+        local w = anonymous(conflicting("both", { ["Plan.md"] = "theirs", ["Other.md"] = "newer" }))
+
+        assert.are.same(
+            report({ anonymous = true, downloaded = 2, unsent = { { path = COPY, reason = "token" } } }),
+            w.sync()
+        )
+
+        assert.are.same({ false }, w.offered)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("mine", w.read(NOTES .. "/" .. COPY))
+        assert.are.same({ [COPY] = change("edited") }, w.changes)
+        assert.are.same({ ["Plan.md"] = "theirs", ["Other.md"] = "newer" }, online(w))
+
+        assert.are.same(report({ anonymous = true, unsent = { { path = COPY, reason = "token" } } }), w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+    end)
+
+    it("asks again at the next synchronization when the answer without a token is put off", function()
+        local w = anonymous(conflicting(nil, { ["Plan.md"] = "theirs", ["Other.md"] = "newer" }))
+        local later = report({ anonymous = true, unsent = { { path = "Plan.md", reason = "conflict" } } })
+
+        later.downloaded = 1
+        assert.are.same(later, w.sync())
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+
+        later.downloaded = 0
+        assert.are.same(later, w.sync())
+        assert.are.same({ "Plan.md", "Plan.md" }, w.questions)
+        assert.are.same({ false, false }, w.offered)
+    end)
+
+    it("asks again when GitHub has changed the kept note once more and remembers the new answer", function()
+        local w = anonymous(conflicting("keep"))
+        w.sync()
+
+        push(w, { ["Plan.md"] = "theirs again", ["Other.md"] = "other" })
+        assert.are.same({ { path = "Plan.md", reason = "kept" } }, w.sync().unsent)
+        assert.are.same({ "Plan.md", "Plan.md" }, w.questions)
+        assert.are.same({ ["Plan.md"] = change("edited", { seen = gitSha("theirs again") }) }, w.changes)
+
+        w.sync()
+        assert.are.same({ "Plan.md", "Plan.md" }, w.questions)
+        assert.are.equal("mine", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("remembers the kept version when the note is edited again", function()
+        local w = anonymous(conflicting("keep"))
+        w.sync()
+        reedit(w, "Plan.md", "mine again")
+
+        assert.are.same({ { path = "Plan.md", reason = "kept" } }, w.sync().unsent)
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal("mine again", w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("merges a kept note once a token that can write is set", function()
+        local w = anonymous(mergeable())
+        w.answers["Plan.md"] = "keep"
+        w.sync()
+
+        writable(w)
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+    end)
+
+    it("asks with the text of the reader to send once a kept note can be sent and cannot be merged", function()
+        local w = anonymous(conflicting("keep"))
+        w.sync()
+
+        writable(w)
+        w.answers["Plan.md"] = "mine"
+        assert.are.same(report({ sent = 1 }), w.sync())
+        assert.are.same({ false, true }, w.offered)
+        assert.are.equal("mine", online(w)["Plan.md"])
+        assert.are.same({}, w.changes)
+    end)
+
+    it("takes the version of GitHub when the change of a kept note is cancelled", function()
+        local w = anonymous(conflicting("keep"))
+        w.sync()
+        w.changes["Plan.md"] = Changes.restored(w.changes["Plan.md"])
+
+        assert.are.same(report({ anonymous = true, downloaded = 1 }), w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+    end)
+
+    it("downloads a kept note again when it is deleted on the reader", function()
+        local w = anonymous(conflicting("keep"))
+        w.sync()
+        w.drop(NOTES .. "/Plan.md")
+        w.changes["Plan.md"] = Changes.deleted(w.changes["Plan.md"], gitSha("v1"), "c9")
+
+        assert.are.same(report({ anonymous = true, downloaded = 1, kept = { "Plan.md" } }), w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"))
+        assert.are.same({}, w.changes)
+    end)
+
+    local function several()
+        local w = worldWith({ ["A.md"] = "a", ["B.md"] = "b", ["C.md"] = "c", ["D.md"] = "d" })
+        push(w, { ["A.md"] = "theirs a", ["B.md"] = "theirs b", ["C.md"] = "theirs c", ["D.md"] = "theirs d" })
+        for _, name in ipairs({ "A", "B", "C" }) do
+            edit(w, name .. ".md", "mine", { sent = "lost" })
+        end
+        edit(w, "D.md", "mine", { sent = "lost", seen = gitSha("theirs d") })
+        return w
+    end
+
+    it("puts off every other question of the run when one is put off and nothing can be sent", function()
+        local w = anonymous(several())
+
+        assert.are.same({
+            { path = "A.md", reason = "conflict" },
+            { path = "B.md", reason = "conflict" },
+            { path = "C.md", reason = "conflict" },
+            { path = "D.md", reason = "kept" },
+        }, w.sync().unsent)
+        assert.are.same({ "A.md" }, w.questions)
+
+        w.answers["A.md"] = "theirs"
+        w.sync()
+        assert.are.same({ "A.md", "A.md", "B.md" }, w.questions)
+    end)
+
+    it("asks about the next note when a question was put off before the token turned out unable to write", function()
+        local w = readOnly(worldWith({ ["B.md"] = "b" }))
+        push(w, { ["A.md"] = "theirs a", ["B.md"] = "theirs b" })
+        edit(w, "A.md", "mine")
+        edit(w, "B.md", "mine")
+
+        w.sync()
+
+        assert.are.same({ "A.md", "B.md" }, w.questions)
+        assert.are.same({ true, false }, w.offered)
+    end)
+
+    it("stops when the copy cannot be written and nothing can be sent", function()
+        for name, w in pairs({ anonymous = anonymous(conflicting("both")), readOnly = readOnly(mergeable()) }) do
+            w.answers["Plan.md"] = "both"
+            w.refuse("writeFile", "No space left on device", function(path)
+                return path == NOTES .. "/" .. COPY
+            end)
+
+            assert.are.same({ kind = "file", detail = "No space left on device" }, w.sync().stop, name)
+            assert.are.equal("edited", w.changes["Plan.md"].kind, name)
+        end
+    end)
+
+    it("asks about every note when the changes can be sent, whatever was put off or kept", function()
+        local w = several()
+
+        assert.are.equal(4, #w.sync().unsent)
+        assert.are.same({ "A.md", "B.md", "C.md", "D.md" }, w.questions)
+        assert.are.same({ true, true, true, true }, w.offered)
+    end)
+
+    it("asks without the text of the reader to send when the token cannot write", function()
+        local w = readOnly(mergeable())
+        local later = report({ unsent = { { path = "Plan.md", reason = "conflict" } } })
+        assert.are.same(later, w.sync())
+        assert.are.same({ false }, w.offered)
+        assert.are.same({ "tree", "merge" }, names(w))
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+
+        w = readOnly(worldWith({ ["Plan.md"] = "v1", ["Other.md"] = "other" }))
+        edit(w, "Plan.md", "mine")
+        assert.are.same({ { path = "Plan.md", reason = "denied", detail = "No access" } }, w.sync().unsent)
+        push(w, { ["Plan.md"] = "theirs", ["Other.md"] = "other" })
+        w.history[BASE.commit] = { ["Plan.md"] = gitSha("v1") }
+        assert.are.same(later, w.sync())
+        assert.are.same({ false }, w.offered)
+
+        w = readOnly(conflicting())
+        edit(w, "Other.md", "mine")
+        assert.are.same({
+            { path = "Other.md", reason = "denied", detail = "No access" },
+            { path = "Plan.md", reason = "conflict" },
+        }, w.sync().unsent)
+        assert.are.same({ false }, w.offered)
+        assert.are.same({ "tree", "put" }, names(w))
+    end)
+
+    it("keeps the text of the reader with a token that cannot write until GitHub changes the note again", function()
+        local w = readOnly(mergeable())
+        w.answers["Plan.md"] = "keep"
+        local kept = report({ unsent = { { path = "Plan.md", reason = "kept" } } })
+
+        assert.are.same(kept, w.sync())
+        assert.are.same(kept, w.sync())
+        assert.are.same({ "Plan.md" }, w.questions)
+        assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
+    end)
+
+    it("leaves the change as it was when the token cannot write", function()
+        local w = readOnly(worldWith({ ["Plan.md"] = "v1" }))
+        edit(w, "Plan.md", "mine", { sent = "lost", seen = "seen" })
+
+        w.sync()
+
+        assert.are.same({ ["Plan.md"] = change("edited", { sent = "lost", seen = "seen" }) }, w.changes)
+    end)
+
+    it("does not ask without a token about a name in another case or a Git LFS file", function()
+        for _, prepare in ipairs({
+            function(w)
+                w.saveManifest({ ["Plan.md"] = gitSha(OLD) }, { lfs = { ["Plan.md"] = true } })
+            end,
+            function(w)
+                push(w, { ["plan.md"] = THEIRS, ["Other.md"] = "other" })
+            end,
+        }) do
+            local w = anonymous(mergeable())
+            prepare(w)
+
+            assert.are.same({ { path = "Plan.md", reason = "conflict" } }, w.sync().unsent)
+            assert.are.same({}, w.questions)
+            assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+        end
+    end)
+
+    it("asks without a token about a new note whose name is taken on GitHub", function()
+        local reasons = { keep = "kept", later = "conflict", both = "token" }
+        for answer, texts in pairs({
+            theirs = { ["New.md"] = "theirs" },
+            both = { ["New.md"] = "theirs", ["New (device 2026-12-22).md"] = "mine" },
+            keep = { ["New.md"] = "mine" },
+            later = { ["New.md"] = "mine" },
+        }) do
+            local w = anonymous(worldWith({}))
+            push(w, { ["New.md"] = "theirs" })
+            w.drop(MANIFEST)
+            edit(w, "New.md", "mine")
+            w.answers["New.md"] = answer ~= "later" and answer or nil
+
+            local result = w.sync()
+
+            assert.is_nil(result.stop, answer)
+            assert.are.equal(reasons[answer], (result.unsent[1] or {}).reason, answer)
+            assert.are.same({ false }, w.offered, answer)
+            assert.are.same({ ["New.md"] = "theirs" }, online(w), answer)
+            for path, content in pairs(texts) do
+                assert.are.equal(content, w.read(NOTES .. "/" .. path), answer)
+            end
+        end
+    end)
+
+    it("asks once about a new note whose name is taken when the token turns out unable to write", function()
+        local w = readOnly(worldWith({}))
+        push(w, { ["New.md"] = "theirs" })
+        w.drop(MANIFEST)
+        edit(w, "New.md", "mine")
+        w.answers["New.md"] = "mine"
+        local denied = { { path = "New.md", reason = "denied", detail = "No access" } }
+
+        assert.are.same(denied, w.sync().unsent)
+        assert.are.same({ true }, w.offered)
+        assert.are.same(denied, w.sync().unsent)
+        assert.are.same({ "New.md" }, w.questions)
+        assert.are.equal("mine", w.read(NOTES .. "/New.md"))
+    end)
+
+    it("loses neither text without a token whatever step the break hits", function()
+        for _, answer in ipairs({ "theirs", "both" }) do
+            local steps = breakEverywhere(function()
+                return anonymous(conflicting(answer))
+            end, function(w, step)
+                w.losePower()
+                local at = answer .. ", " .. step
+                assert.is_nil(w.sync().stop, at)
+                assert.are.equal("theirs", w.read(NOTES .. "/Plan.md"), at)
+                local copies = 0
+                for path, mark in pairs(w.changes) do
+                    copies = copies + 1
+                    assert.is_truthy(path:match("^Plan %(device"), at)
+                    assert.are.equal("edited", mark.kind, at)
+                    assert.are.equal("mine", w.read(NOTES .. "/" .. path), at)
+                end
+                assert.are.equal(answer == "both", copies > 0, at)
+            end)
+            assert.is_true(steps > 9)
+        end
     end)
 
     it("loses neither text whatever step the break hits", function()
@@ -2862,15 +3222,6 @@ describe("sync of changes made on the reader", function()
             assert.is_true(steps > 9)
         end
     end)
-
-    local OLD, MINE, THEIRS, MERGED = "a\nb\nc", "a\nb\nmine", "theirs\nb\nc", "theirs\nb\nmine"
-
-    local function mergeable()
-        local w = worldWith({ ["Plan.md"] = OLD, ["Other.md"] = "other" })
-        push(w, { ["Plan.md"] = THEIRS, ["Other.md"] = "other" })
-        edit(w, "Plan.md", MINE)
-        return w
-    end
 
     it("merges a note changed on both sides and brings the merged text to the reader", function()
         local w = mergeable()
@@ -2965,23 +3316,18 @@ describe("sync of changes made on the reader", function()
     end)
 
     it("leaves the note for the next time without a question when GitHub fails to merge", function()
-        for _, err in ipairs({
-            { kind = "denied", detail = "No access" },
-            { kind = "refused", detail = "Oops" },
-        }) do
-            local w = mergeable()
-            w.github.mergeError = err
+        local w = mergeable()
+        w.github.mergeError = { kind = "refused", detail = "Oops" }
 
-            local expected = { { path = "Plan.md", reason = err.kind, detail = err.detail } }
-            assert.are.same(report({ unsent = expected }), w.sync())
-            assert.are.same({}, w.questions)
-            assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
-            assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
+        local expected = { { path = "Plan.md", reason = "refused", detail = "Oops" } }
+        assert.are.same(report({ unsent = expected }), w.sync())
+        assert.are.same({}, w.questions)
+        assert.are.equal(MINE, w.read(NOTES .. "/Plan.md"))
+        assert.are.same({ ["Plan.md"] = change("edited") }, w.changes)
 
-            w.github.mergeError = nil
-            assert.are.equal(1, w.sync().sent)
-            assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
-        end
+        w.github.mergeError = nil
+        assert.are.equal(1, w.sync().sent)
+        assert.are.equal(MERGED, w.read(NOTES .. "/Plan.md"))
     end)
 
     it("stops at a network error or a tap while it merges", function()

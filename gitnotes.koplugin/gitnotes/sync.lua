@@ -462,6 +462,8 @@ local function sendText(sync, job, path, change, known)
         answer, err = sync.github:put(sync.repository, sync.branch, path, text, known.remote, job.token)
         if answer then
             record(job.current, path, sha)
+        elseif err.kind == "denied" then
+            sync.mark(path, change)
         end
     end
     return answer, err
@@ -476,13 +478,16 @@ local function sendDeletion(sync, job, path, _change, known)
     return answer, err
 end
 
-local function permitted(job, path)
-    if not job.token then
+local function sendable(job)
+    return job.token ~= nil and not job.denied
+end
+
+local function withheld(_sync, job, path)
+    if job.denied then
+        unsent(job, path, "denied", job.denied.detail)
+    else
         unsent(job, path, "token")
-    elseif job.denied then
-        unsent(job, path, "denied", job.denied)
     end
-    return job.token and not job.denied
 end
 
 local function sendMerge(sync, job, path, change, known)
@@ -499,9 +504,12 @@ local function sendMerge(sync, job, path, change, known)
 end
 
 local function sending(send, otherwise)
+    local unable = otherwise or withheld
     return function(sync, job, path, change, known)
         local stop
-        if permitted(job, path) then
+        if not sendable(job) then
+            stop = unable(sync, job, path, change, known)
+        else
             local number = job.sending + 1
             job.outgoing = math.max(job.outgoing, number)
             local answer, err = nil, { kind = "cancelled" }
@@ -513,9 +521,11 @@ local function sending(send, otherwise)
                 job.tip = answer.commit or sync.branch
                 job.summary.sent = job.summary.sent + 1
                 stop = finished(sync, job, path)
-            elseif err.kind == "denied" or err.kind == "refused" then
+            elseif err.kind == "denied" then
+                job.denied = err
+                stop = unable(sync, job, path, change, known)
+            elseif err.kind == "refused" then
                 job.sending = number
-                job.denied = err.kind == "denied" and err.detail or nil
                 unsent(job, path, err.kind, err.detail)
             elseif err.kind == "conflict" then
                 stop = otherwise(sync, job, path, change, known)
@@ -572,19 +582,33 @@ local function keepBoth(sync, job, path, change)
     return stop
 end
 
+local function keepMine(sync, job, path, change, known)
+    sync.mark(path, Changes.kept(change, known.remote))
+    unsent(job, path, "kept")
+end
+
 local ANSWERS = {
     mine = REQUESTS.send,
     theirs = takeTheirs,
     both = keepBoth,
+    keep = keepMine,
 }
 
 local function ask(sync, job, path, change, known)
+    local able = sendable(job)
     local stop
-    if permitted(job, path) then
-        local act = not known.twin and not job.current.lfs[path] and ANSWERS[sync.choose(path)]
+    if known.twin or job.current.lfs[path] then
+        unsent(job, path, "conflict")
+    elseif not able and change.seen == known.remote then
+        unsent(job, path, "kept")
+    elseif job.postponed then
+        unsent(job, path, "conflict")
+    else
+        local act = ANSWERS[sync.choose(path, able)]
         if act then
             stop = act(sync, job, path, change, known)
         else
+            job.postponed = not able
             unsent(job, path, "conflict")
         end
     end

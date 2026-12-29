@@ -54,7 +54,8 @@ function Summary.new(lang)
 
     local UNSENT_REASONS = {
         { "conflict", _("Changed both here and on GitHub, not sent: %1") },
-        { "token", _("Not sent, set a token with the Contents: Read and write permission: %1") },
+        { "kept", _("Changed on GitHub too, your version is kept: %1") },
+        { "token", _("Not sent, sending needs a token with the Contents: Read and write permission: %1") },
         { "denied", _("Not sent, the token needs the Contents: Read and write permission: %1") },
         { "refused", _("Not sent, will be sent next time: %1") },
         { "stopped", _("Changes not synchronized yet: %1") },
@@ -194,7 +195,7 @@ function Summary.new(lang)
         end
         addUnsent(lines, summary.unsent or {})
         if count(summary.kept) > 0 then
-            table.insert(lines, pathList(_("Not deleted on GitHub, it was changed there: %1"), summary.kept))
+            table.insert(lines, pathList(_("Changed on GitHub, coming back to the reader: %1"), summary.kept))
         end
         if count(summary.modified) > 0 then
             table.insert(lines, pathList(_("Changed on the reader, left as is: %1"), summary.modified))
