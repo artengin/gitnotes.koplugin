@@ -463,6 +463,19 @@ describe("config changes of an entry", function()
         end
     end)
 
+    it("move to another name in one write and leave the other repositories alone", function()
+        config:mark("work", "A.md", { kind = "edited" })
+        config:mark("obsidian", "A.md", { kind = "deleted" })
+        local flushed = w.settings.flushed
+
+        config:move("work", "A.md", "B.md", { kind = "edited", from = "A.md" })
+
+        assert.are.equal(flushed + 1, w.settings.flushed)
+        config = w.restart()
+        assert.are.same({ ["B.md"] = { kind = "edited", from = "A.md" } }, config:changes("work"))
+        assert.are.same({ ["A.md"] = { kind = "deleted" } }, config:changes("obsidian"))
+    end)
+
     it("go away one by one", function()
         config:mark("work", "Plan.md", { kind = "edited" })
         config:mark("work", "Old.md", { kind = "deleted" })

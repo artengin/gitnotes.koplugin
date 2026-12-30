@@ -461,6 +461,38 @@ local function newWorld(setup)
         return sent(path, sha)
     end
 
+    function w.github.move(_, repository, branch, tip, from, to, note, token)
+        table.insert(w.github.calls, { "move", repository, branch, tip, from, to, note, token })
+        step("move " .. from .. " " .. to)
+        local entries, current, taken = {}, nil, false
+        for _, item in ipairs(w.github.result.entries) do
+            if item.path == from then
+                current = item
+            else
+                table.insert(entries, item)
+                taken = taken or item.path == to
+            end
+        end
+        local err = w.github.refusals[to]
+        if not err and (tip ~= w.github.result.commit or not current or current.sha ~= note.sha or taken) then
+            err = { kind = "refused", detail = "Update is not a fast forward" }
+        end
+        local answer
+        if not err then
+            local moved = w.entry(to, note.text or w.github.blobs[current.sha])
+            moved.mode = note.mode
+            table.insert(entries, moved)
+            w.pushed = w.pushed + 1
+            w.tree(entries)
+            w.github.result.commit = hash("commit " .. w.pushed)
+            answer = { commit = w.github.result.commit }
+        end
+        if answer and w.lostAnswer then
+            answer, err = nil, { kind = "timeout" }
+        end
+        return answer, err
+    end
+
     w.history = {}
     function w.github.merge(_, repository, branch, path, note, token)
         table.insert(w.github.calls, { "merge", repository, branch, path, note, token })
@@ -3427,6 +3459,652 @@ describe("sync of changes made on the reader", function()
             assert.are.same(online(whole), online(w), at)
         end)
         assert.is_true(steps > 39)
+    end)
+
+    local function rename(w, from, to, fields)
+        local mark = { from = from }
+        for name, value in pairs(fields or {}) do
+            mark[name] = value
+        end
+        w.fs.rename(NOTES .. "/" .. from, NOTES .. "/" .. to)
+        w.metadata.moved(NOTES .. "/" .. from, NOTES .. "/" .. to)
+        w.changes[to] = change("edited", mark)
+        w.events, w.steps = {}, 0
+    end
+
+    local function renamedNote(theirs, mine, fields)
+        local w = worldWith({ ["A.md"] = OLD, ["Other.md"] = "other" })
+        w.put(NOTES .. "/A.sdr", "marks")
+        if theirs then
+            push(w, theirs)
+        end
+        rename(w, "A.md", "B.md", fields)
+        if mine then
+            w.put(NOTES .. "/B.md", mine)
+        end
+        return w
+    end
+
+    local function onReader(w)
+        local result = {}
+        for path, content in pairs(w.files) do
+            local name = path:match("^" .. NOTES .. "/(.*%.md)$")
+            if name then
+                result[name] = content
+            end
+        end
+        return result
+    end
+
+    local function settled(w, notes, at)
+        local files = {}
+        for path, text in pairs(notes) do
+            files[path] = gitSha(text)
+        end
+        assert.are.same(notes, onReader(w), at)
+        assert.are.same(notes, online(w), at)
+        assert.are.same({}, w.changes, at)
+        assert.are.same(files, w.manifest().files, at)
+    end
+
+    it("gives a renamed note its new name on GitHub in one commit and downloads nothing", function()
+        local w = renamedNote()
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        local note = { sha = gitSha(OLD), mode = "100644" }
+        assert.are.same({
+            { "tree", "artengin/notes", "main", "TOKEN" },
+            { "move", "artengin/notes", "main", COMMIT, "A.md", "B.md", note, "TOKEN" },
+            { "tree", "artengin/notes", hash("commit 1"), "TOKEN" },
+        }, w.github.calls)
+        settled(w, { ["B.md"] = OLD, ["Other.md"] = "other" })
+        assert.are.equal("marks", w.read(NOTES .. "/B.sdr"))
+        assert.are.same({ { 1, 1 } }, w.sending)
+        assert.are.equal(hash("commit 1"), w.commit)
+        assert.is_nil(indexOf(w.events, "mark B.md edited"))
+    end)
+
+    it(
+        "remembers the text that goes under the new name before the request and forgets it after the manifest",
+        function()
+            local w = renamedNote(nil, "mine")
+            local marked
+            local move = w.github.move
+            w.github.move = function(...)
+                marked = w.changes["B.md"]
+                return move(...)
+            end
+
+            w.sync()
+
+            assert.are.same(change("edited", { from = "A.md", sent = gitSha("mine") }), marked)
+            assertOrder(w.events, "mark B.md edited", "move A.md B.md", "write " .. MANIFEST, "mark B.md none")
+        end
+    )
+
+    it("sends the new name together with the text when only the reader changed the note", function()
+        local w = renamedNote(nil, "mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ "tree", "move", "tree" }, names(w))
+        assert.are.same({ sha = gitSha(OLD), mode = "100644", text = "mine" }, w.github.calls[2][7])
+        settled(w, { ["B.md"] = "mine", ["Other.md"] = "other" })
+        assert.are.same({}, w.questions)
+    end)
+
+    it("builds every new name of a run on the commit of the one before and sends the rest after them", function()
+        local w = renamedNote()
+        rename(w, "Other.md", "D.md")
+        edit(w, "C.md", "new")
+
+        assert.are.same(report({ sent = 3 }), w.sync())
+
+        assert.are.same({ "tree", "move", "move", "put", "tree" }, names(w))
+        assert.are.equal(COMMIT, w.github.calls[2][4])
+        assert.are.equal(hash("commit 1"), w.github.calls[3][4])
+        settled(w, { ["B.md"] = OLD, ["D.md"] = "other", ["C.md"] = "new" })
+        assert.are.same({ { 1, 3 }, { 2, 3 }, { 3, 3 } }, w.sending)
+    end)
+
+    it("brings the text GitHub changed under the new name once the name is sent", function()
+        local w = renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" })
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.are.same({ "tree", "move", "tree", "blob" }, names(w))
+        assert.are.equal(gitSha(THEIRS), w.github.calls[2][7].sha)
+        settled(w, { ["B.md"] = THEIRS, ["Other.md"] = "other" })
+        assert.are.equal("marks", w.read(NOTES .. "/B.sdr"))
+    end)
+
+    it("merges the text under the old name first and sends the new name after it", function()
+        local w = renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" }, MINE)
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.are.same({ "tree", "merge", "tree", "move", "tree", "blob" }, names(w))
+        assert.are.equal("A.md", w.github.calls[2][4])
+        assert.are.equal(hash("commit 1"), w.github.calls[4][4])
+        assert.are.same({}, w.questions)
+        settled(w, { ["B.md"] = MERGED, ["Other.md"] = "other" })
+    end)
+
+    local function clashing(answer, mine)
+        local w = renamedNote({ ["A.md"] = "theirs", ["Other.md"] = "other" }, mine or "mine")
+        w.answers["B.md"] = answer
+        return w
+    end
+
+    it("asks about a renamed note by its new name and does what was answered", function()
+        local mine = clashing("mine")
+        assert.are.same(report({ sent = 1 }), mine.sync())
+        assert.are.same({ "B.md" }, mine.questions)
+        assert.are.same({ true }, mine.offered)
+        assert.are.same({ "tree", "merge", "put", "tree", "move", "tree" }, names(mine))
+        assert.are.equal("A.md", mine.github.calls[3][4])
+        settled(mine, { ["B.md"] = "mine", ["Other.md"] = "other" })
+
+        local theirs = clashing("theirs")
+        assert.are.same(report({ sent = 1, downloaded = 1 }), theirs.sync())
+        settled(theirs, { ["B.md"] = "theirs", ["Other.md"] = "other" })
+        assert.are.equal("marks", theirs.read(NOTES .. "/B.sdr"))
+
+        local both = clashing("both")
+        assert.are.same(report({ sent = 2, downloaded = 1 }), both.sync())
+        settled(both, { ["B.md"] = "theirs", ["B (device 2026-12-22).md"] = "mine", ["Other.md"] = "other" })
+    end)
+
+    it("builds the new name on the commit GitHub has after the text when the answer names none", function()
+        local w = renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" }, MINE)
+        local merge = w.github.merge
+        w.github.merge = function(...)
+            merge(...)
+            return {}
+        end
+
+        assert.are.equal(1, w.sync().sent)
+
+        assert.are.equal("main", w.github.calls[3][3])
+        assert.are.equal(hash("commit 1"), w.github.calls[4][4])
+        settled(w, { ["B.md"] = MERGED, ["Other.md"] = "other" })
+    end)
+
+    it("does not try a refused name again when another note of the run waits for its name", function()
+        local w = clashing("mine")
+        rename(w, "Other.md", "D.md")
+        w.github.refusals["D.md"] = { kind = "refused", detail = "Not now" }
+
+        local result = w.sync()
+
+        assert.are.same({ { path = "D.md", reason = "refused", detail = "Not now" } }, result.unsent)
+        assert.are.same({ "tree", "move", "merge", "put", "tree", "move", "tree" }, names(w))
+        assert.are.equal("B.md", w.github.calls[6][6])
+    end)
+
+    it("sends neither the text nor the name of a note whose question was put off", function()
+        local w = clashing(nil)
+
+        assert.are.same(report({ unsent = { { path = "B.md", reason = "conflict" } } }), w.sync())
+
+        assert.are.same({ "tree", "merge" }, names(w))
+        assert.are.same({ ["B.md"] = change("edited", { from = "A.md" }) }, w.changes)
+        assert.are.same({ ["B.md"] = "mine", ["Other.md"] = "other" }, onReader(w))
+        assert.are.same({ ["A.md"] = "theirs", ["Other.md"] = "other" }, online(w))
+    end)
+
+    it("deletes a note that was only renamed here and deleted on GitHub and names it", function()
+        local w = renamedNote({ ["Other.md"] = "other" })
+        w.put(CACHE .. "/B.md", "copy")
+
+        assert.are.same(report({ deleted = 1, lost = { "B.md" } }), w.sync())
+
+        assert.is_nil(w.read(CACHE .. "/B.md"))
+
+        assert.are.same({ "tree" }, names(w))
+        settled(w, { ["Other.md"] = "other" })
+        assert.is_nil(w.read(NOTES .. "/A.sdr"))
+        assert.is_nil(w.read(NOTES .. "/B.sdr"))
+    end)
+
+    it("sends a note renamed and edited here as a new one when GitHub has deleted it", function()
+        local w = renamedNote({ ["Other.md"] = "other" }, "mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ "tree", "put", "tree" }, names(w))
+        settled(w, { ["B.md"] = "mine", ["Other.md"] = "other" })
+    end)
+
+    it("takes the name GitHub gave a note that was only renamed here and keeps its bookmarks", function()
+        local w = renamedNote({ ["C.md"] = OLD, ["Other.md"] = "other" })
+
+        assert.are.same(report({ moved = 1, lost = { "B.md" } }), w.sync())
+
+        settled(w, { ["C.md"] = OLD, ["Other.md"] = "other" })
+        assert.are.equal("marks", w.read(NOTES .. "/C.sdr"))
+    end)
+
+    it("keeps a note renamed and edited here beside the one GitHub renamed another way", function()
+        local w = renamedNote({ ["C.md"] = OLD, ["Other.md"] = "other" }, "mine")
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        settled(w, { ["B.md"] = "mine", ["C.md"] = OLD, ["Other.md"] = "other" })
+    end)
+
+    it("takes a new name GitHub already has for the same note without a request", function()
+        local same = renamedNote({ ["B.md"] = OLD, ["Other.md"] = "other" })
+        assert.are.same(report(), same.sync())
+        assert.are.same({ "tree" }, names(same))
+        settled(same, { ["B.md"] = OLD, ["Other.md"] = "other" })
+
+        local newer = renamedNote({ ["B.md"] = THEIRS, ["Other.md"] = "other" })
+        assert.are.same(report({ downloaded = 1 }), newer.sync())
+        assert.are.same({}, newer.questions)
+        settled(newer, { ["B.md"] = THEIRS, ["Other.md"] = "other" })
+        assert.are.equal("marks", newer.read(NOTES .. "/B.sdr"))
+    end)
+
+    it("asks which text to keep when GitHub has the new name with another text and the note was edited", function()
+        local w = renamedNote({ ["B.md"] = "theirs", ["Other.md"] = "other" }, "mine")
+        w.answers["B.md"] = "mine"
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ "B.md" }, w.questions)
+        assert.are.same({ "tree", "put", "tree" }, names(w))
+        settled(w, { ["B.md"] = "mine", ["Other.md"] = "other" })
+    end)
+
+    local function occupied(theirs)
+        return renamedNote(theirs or { ["A.md"] = THEIRS, ["B.md"] = "taken", ["Other.md"] = "other" })
+    end
+
+    it("does not send a name another note has on GitHub and still brings the text of its own", function()
+        local w = occupied()
+
+        local expected = report({ downloaded = 1, unsent = { { path = "B.md", reason = "occupied" } } })
+        assert.are.same(expected, w.sync())
+
+        assert.are.same({ "tree", "blob" }, names(w))
+        assert.are.same({ ["B.md"] = THEIRS, ["Other.md"] = "other" }, onReader(w))
+        assert.are.equal("A.md", w.changes["B.md"].from)
+
+        expected.downloaded = 0
+        assert.are.same(expected, w.sync())
+        assert.are.same({ ["B.md"] = THEIRS, ["Other.md"] = "other" }, onReader(w))
+    end)
+
+    it("names the taken name and not the token when nothing can be sent anyway", function()
+        local w = anonymous(occupied())
+
+        assert.are.same({ { path = "B.md", reason = "occupied" } }, w.sync().unsent)
+    end)
+
+    it("does not send a name GitHub has in another case", function()
+        for _, taken in ipairs({ "b.md", "B.MD" }) do
+            local w = occupied({ ["A.md"] = OLD, [taken] = "taken", ["Other.md"] = "other" })
+
+            assert.are.same({ { path = "B.md", reason = "occupied" } }, w.sync().unsent, taken)
+            assert.is_nil(indexOf(names(w), "move"), taken)
+        end
+    end)
+
+    it("sends the note under the next name it is given and downloads the one that had the taken name", function()
+        local w = occupied()
+        w.sync()
+        rename(w, "B.md", "D.md", { from = "A.md", commit = w.changes["B.md"].commit })
+        w.changes["B.md"] = nil
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        settled(w, { ["D.md"] = THEIRS, ["B.md"] = "taken", ["Other.md"] = "other" })
+    end)
+
+    it("sends the name of a note whose text was wiped and brings the text back", function()
+        local w = renamedNote(nil, "")
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.is_nil(w.github.calls[2][7].text)
+        settled(w, { ["B.md"] = OLD, ["Other.md"] = "other" })
+    end)
+
+    it("sends the name without the text of an edit that was cancelled before the note was renamed", function()
+        local w = renamedNote(nil, "mine", { kind = "restore" })
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+
+        assert.is_nil(w.github.calls[2][7].text)
+        settled(w, { ["B.md"] = OLD, ["Other.md"] = "other" })
+    end)
+
+    it("lets the old note come back when the renamed one was deleted past the plugin", function()
+        local w = renamedNote()
+        w.drop(NOTES .. "/B.md")
+
+        assert.are.same(report({ downloaded = 1 }), w.sync())
+
+        assert.are.same({ "tree", "blob" }, names(w))
+        settled(w, { ["A.md"] = OLD, ["Other.md"] = "other" })
+    end)
+
+    it("sends the change of a note whose file was never renamed and forgets the name it did not get", function()
+        local w = worldWith({ ["A.md"] = OLD, ["Other.md"] = "other" })
+        edit(w, "A.md", "mine")
+        w.changes["B.md"] = change("edited", { from = "A.md" })
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        settled(w, { ["A.md"] = "mine", ["Other.md"] = "other" })
+    end)
+
+    it("replaces a cancelled edit under a new name that nothing can send", function()
+        local w = anonymous(renamedNote(nil, "mine", { kind = "restore" }))
+
+        assert.are.equal(1, w.sync().downloaded)
+
+        assert.are.same({ ["B.md"] = OLD, ["Other.md"] = "other" }, onReader(w))
+        assert.are.same({ ["B.md"] = { kind = "edited", commit = COMMIT, from = "A.md" } }, w.changes)
+    end)
+
+    it("replaces a cancelled edit under a new name another note has on GitHub", function()
+        local w = renamedNote(
+            { ["A.md"] = THEIRS, ["B.md"] = "taken", ["Other.md"] = "other" },
+            "mine",
+            { kind = "restore" }
+        )
+
+        assert.are.same({ { path = "B.md", reason = "occupied" } }, w.sync().unsent)
+
+        assert.are.same({ ["B.md"] = THEIRS, ["Other.md"] = "other" }, onReader(w))
+    end)
+
+    it("puts a note GitHub gave the old name under the new name of the reader", function()
+        local w = worldWith({ ["A.md"] = OLD, ["E.md"] = "another note", ["Other.md"] = "other" })
+        rename(w, "A.md", "B.md")
+        push(w, { ["A.md"] = "another note", ["Other.md"] = "other" })
+
+        anonymous(w).sync()
+
+        assert.are.same({ ["B.md"] = "another note", ["Other.md"] = "other" }, onReader(w))
+        assert.are.equal(gitSha("another note"), w.manifest().files["A.md"])
+    end)
+
+    it("names a note that was not downloaded by its name on the reader", function()
+        local w = anonymous(renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" }))
+        w.raws["A.md"] = { err = { kind = "http", status = 404 } }
+        w.github.errors[gitSha(THEIRS)] = { kind = "http", status = 500 }
+
+        assert.are.same({ "B.md" }, w.sync().failed)
+
+        local unplaced = anonymous(renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" }))
+        unplaced.refuse("rename", "Input/output error", function(_, to)
+            return to == NOTES .. "/B.md"
+        end)
+        assert.are.same({ "B.md" }, unplaced.sync().failed)
+    end)
+
+    it("remembers the commit of the text it sent under the old name while the new name waits", function()
+        local w = clashing("mine")
+        w.github.refusals["B.md"] = { kind = "refused", detail = "Not now" }
+
+        w.sync()
+
+        assert.are.same({ ["B.md"] = { kind = "edited", commit = hash("commit 1"), from = "A.md" } }, w.changes)
+        assert.are.same({ ["A.md"] = "mine", ["Other.md"] = "other" }, online(w))
+    end)
+
+    it("leaves the change as it was when GitHub refuses a new name sent with the text", function()
+        local w = renamedNote(nil, "mine")
+        w.github.refusals["B.md"] = { kind = "refused", detail = "Not now" }
+
+        assert.are.same({ { path = "B.md", reason = "refused", detail = "Not now" } }, w.sync().unsent)
+
+        assert.are.same({ ["B.md"] = change("edited", { from = "A.md" }) }, w.changes)
+    end)
+
+    it("does not send a new name without the text that cannot be read", function()
+        local w = renamedNote(nil, "mine")
+        w.refuse("readFile", "Input/output error", function(path)
+            return path == NOTES .. "/B.md"
+        end)
+
+        assert.are.same({ { path = "B.md", reason = "refused" } }, w.sync().unsent)
+
+        assert.are.same({ "tree" }, names(w))
+        assert.are.same({ ["A.md"] = OLD, ["Other.md"] = "other" }, online(w))
+    end)
+
+    it("keeps the new name of a note deleted on GitHub when its file cannot get the old one back", function()
+        local w = renamedNote({ ["Other.md"] = "other" })
+        w.refuse("rename", "Read-only file system", function(from)
+            return from == NOTES .. "/B.md"
+        end)
+
+        assert.is_nil(w.sync().lost)
+
+        assert.are.equal("A.md", w.changes["B.md"].from)
+        assert.are.equal(OLD, w.read(NOTES .. "/B.md"))
+    end)
+
+    it("keeps the old name in the change when the manifest cannot be saved without it", function()
+        local w = renamedNote({ ["Other.md"] = "other" }, "mine")
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path:find("manifest", 1, true) ~= nil
+        end)
+
+        assert.are.equal("manifest", w.sync().stop.kind)
+
+        assert.are.same({ ["B.md"] = change("edited", { from = "A.md" }) }, w.changes)
+        assert.are.same({ "tree" }, names(w))
+    end)
+
+    it("merges the next edit from the merged text when the name was refused after the merge", function()
+        local w = renamedNote({ ["A.md"] = THEIRS, ["Other.md"] = "other" }, MINE)
+        w.github.refusals["B.md"] = { kind = "refused", detail = "Not now" }
+        assert.are.same({ { path = "B.md", reason = "refused", detail = "Not now" } }, w.sync().unsent)
+        assert.are.equal(MERGED, w.read(NOTES .. "/B.md"))
+        w.history[w.changes["B.md"].commit] = { ["A.md"] = gitSha(MERGED) }
+        w.github.refusals = {}
+        w.put(NOTES .. "/B.md", "theirs\nb2\nmine")
+        push(w, { ["A.md"] = "theirs2\nb\nmine", ["Other.md"] = "other" })
+
+        assert.are.equal(1, w.sync().sent)
+
+        assert.are.same({}, w.questions)
+        settled(w, { ["B.md"] = "theirs2\nb2\nmine", ["Other.md"] = "other" })
+    end)
+
+    it("ends with the same notes on both sides wherever the sending of a new name breaks", function()
+        local cases = {
+            { nil, nil, nil, OLD },
+            { { ["A.md"] = THEIRS, ["Other.md"] = "other" }, nil, nil, THEIRS },
+            { { ["A.md"] = THEIRS, ["Other.md"] = "other" }, MINE, nil, MERGED },
+            { { ["A.md"] = "theirs", ["Other.md"] = "other" }, "mine", "mine", "mine" },
+            { { ["A.md"] = "theirs", ["Other.md"] = "other" }, "mine", "theirs", "theirs" },
+        }
+        for index, case in ipairs(cases) do
+            local function world()
+                local w = renamedNote(case[1], case[2])
+                w.answers["B.md"] = case[3]
+                return w
+            end
+            local final = { ["B.md"] = case[4], ["Other.md"] = "other" }
+
+            local steps = breakEverywhere(world, function(w, at)
+                w.losePower()
+                assert.is_nil(w.sync().stop, at)
+                settled(w, final, "case " .. index .. ", " .. at)
+                assert.are.equal("marks", w.read(NOTES .. "/B.sdr"), at)
+            end)
+            assert.is_true(steps > 5)
+
+            local w = world()
+            w.lostAnswer = true
+            assert.are.equal("timeout", w.sync().stop.kind)
+            w.lostAnswer = nil
+            w.sync()
+            w.sync()
+            settled(w, final, "lost answer, case " .. index)
+        end
+    end)
+
+    it("sends an edit made after the answer to a new name was lost", function()
+        local w = renamedNote()
+        w.lostAnswer = true
+        w.sync()
+        w.lostAnswer = nil
+        w.put(NOTES .. "/B.md", "mine")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ "put", "artengin/notes", "main", "B.md", "mine", gitSha(OLD), "TOKEN" }, w.github.calls[4])
+        settled(w, { ["B.md"] = "mine", ["Other.md"] = "other" })
+    end)
+
+    it("keeps a new name on the reader and the text of GitHub under it when nothing can be sent", function()
+        local theirs = { ["A.md"] = THEIRS, ["Other.md"] = "other" }
+        local waiting = { ["B.md"] = { kind = "edited", from = "A.md", commit = hash("theirs") } }
+
+        local w = anonymous(renamedNote(theirs))
+        local unsent = { { path = "B.md", reason = "token" } }
+        assert.are.same(report({ anonymous = true, downloaded = 1, unsent = unsent }), w.sync())
+        assert.are.same({ "tree", "raw" }, names(w))
+        assert.are.equal("A.md", w.github.calls[2][4])
+        assertOrder(w.events, "raw A.md", "remove " .. NOTES .. "/B.md")
+        assert.are.same({ ["B.md"] = THEIRS, ["Other.md"] = "other" }, onReader(w))
+        assert.are.same(waiting, w.changes)
+        assert.are.equal("marks", w.read(NOTES .. "/B.sdr"))
+        local files, manifest = snapshot(w), w.manifest()
+        w.progress = {}
+        assert.are.same(report({ anonymous = true, unsent = unsent }), w.sync())
+        assert.are.same({}, w.progress)
+        assert.are.same(files, snapshot(w))
+        assert.are.same(manifest, w.manifest())
+        assert.are.same(waiting, w.changes)
+
+        writable(w)
+        assert.are.same(report({ sent = 1 }), w.sync())
+        settled(w, { ["B.md"] = THEIRS, ["Other.md"] = "other" })
+    end)
+
+    it("brings the text back under a new name that nothing can send when the note was wiped", function()
+        local w = anonymous(renamedNote(nil, ""))
+
+        assert.are.equal(1, w.sync().downloaded)
+
+        assert.are.same({ ["B.md"] = OLD, ["Other.md"] = "other" }, onReader(w))
+        assert.are.equal("A.md", w.changes["B.md"].from)
+    end)
+
+    it("brings the text under a name that nothing can send and that differs only in case", function()
+        local w = worldWith({ ["plan.md"] = "v1" }, { caseless = true })
+        rename(w, "plan.md", "Plan.md")
+        push(w, { ["plan.md"] = "v2" })
+
+        assert.are.equal(1, anonymous(w).sync().downloaded)
+
+        assert.are.equal("v2", w.read(NOTES .. "/Plan.md"))
+        assert.are.equal("plan.md", w.changes["Plan.md"].from)
+    end)
+
+    it("leaves the change as it was when GitHub does not let the token write a new name", function()
+        local w = readOnly(renamedNote(nil, nil, { seen = "seen" }))
+        rename(w, "Other.md", "D.md")
+        local marks = { ["B.md"] = change("edited", { from = "A.md", seen = "seen" }), ["D.md"] = w.changes["D.md"] }
+
+        local denied = {
+            { path = "B.md", reason = "denied", detail = "No access" },
+            { path = "D.md", reason = "denied", detail = "No access" },
+        }
+        assert.are.same(report({ unsent = denied }), w.sync())
+
+        assert.are.same({ "tree", "move" }, names(w))
+        assert.are.same(marks, w.changes)
+        assert.are.same({ ["B.md"] = OLD, ["D.md"] = "other" }, onReader(w))
+    end)
+
+    it("keeps a renamed and edited note as it is on both sides when nothing can be sent", function()
+        for _, prepare in ipairs({ anonymous, readOnly }) do
+            local w = prepare(renamedNote(nil, "mine"))
+
+            local first = w.sync()
+            local files, marks = snapshot(w), w.changes["B.md"]
+            local second = w.sync()
+
+            assert.are.same(first.unsent, second.unsent)
+            assert.are.equal(1, #first.unsent)
+            assert.are.equal(0, first.downloaded + second.downloaded)
+            assert.are.same(files, snapshot(w))
+            assert.are.same({ ["B.md"] = marks }, w.changes)
+            assert.are.same(change("edited", { from = "A.md" }), marks)
+            assert.are.same({ ["B.md"] = "mine", ["Other.md"] = "other" }, onReader(w))
+        end
+    end)
+
+    it("asks once about a renamed note that nothing can send and keeps its old name out of the reader", function()
+        for answer, text in pairs({ theirs = "theirs", keep = "mine", both = "theirs" }) do
+            local w = anonymous(clashing(answer))
+
+            w.sync()
+            w.sync()
+
+            assert.are.same({ "B.md" }, w.questions, answer)
+            assert.are.same({ false }, w.offered, answer)
+            assert.are.equal(text, w.read(NOTES .. "/B.md"), answer)
+            assert.are.equal("A.md", w.changes["B.md"].from, answer)
+            assert.are.equal("edited", w.changes["B.md"].kind, answer)
+            assert.is_nil(w.read(NOTES .. "/A.md"), answer)
+            assert.are.same({ ["A.md"] = "theirs", ["Other.md"] = "other" }, online(w), answer)
+        end
+    end)
+
+    it("merges an edit with what GitHub changed since the text came under the new name", function()
+        local w = anonymous(renamedNote({ ["A.md"] = "a\nb\nc2", ["Other.md"] = "other" }))
+        w.sync()
+        w.history[hash("theirs")] = { ["A.md"] = gitSha("a\nb\nc2") }
+        w.put(NOTES .. "/B.md", "a\nmine\nc2")
+        push(w, { ["A.md"] = "theirs\nb\nc2", ["Other.md"] = "other" })
+        writable(w)
+
+        w.sync()
+
+        assert.are.same({}, w.questions)
+        settled(w, { ["B.md"] = "theirs\nmine\nc2", ["Other.md"] = "other" })
+    end)
+
+    it("synchronizes, sends and renames a note whose old name has a sign new names cannot have", function()
+        local w = worldWith({ ["C# notes.md"] = "v1", ["Up^ [x].md"] = "v1" })
+        push(w, { ["C# notes.md"] = "v2", ["Up^ [x].md"] = "v1" })
+        edit(w, "Up^ [x].md", "mine")
+
+        assert.are.same(report({ sent = 1, downloaded = 1 }), w.sync())
+        assert.are.equal("v2", w.read(NOTES .. "/C# notes.md"))
+
+        rename(w, "C# notes.md", "C sharp.md")
+        assert.are.same(report({ sent = 1 }), w.sync())
+        settled(w, { ["C sharp.md"] = "v2", ["Up^ [x].md"] = "mine" })
+    end)
+
+    it("sends a name that differs only in case from the old one", function()
+        local w = worldWith({ ["plan.md"] = "v1" }, { caseless = true })
+        rename(w, "plan.md", "Plan.md")
+
+        assert.are.same(report({ sent = 1 }), w.sync())
+
+        assert.are.same({ ["Plan.md"] = "v1" }, online(w))
+        assert.are.same({ ["Plan.md"] = gitSha("v1") }, w.manifest().files)
+        assert.are.same({}, w.changes)
+    end)
+
+    it("names a renamed note among the changes a stopped run did not send", function()
+        local w = renamedNote()
+        w.online = false
+
+        assert.are.same({ { path = "B.md", reason = "stopped" } }, w.sync().unsent)
     end)
 end)
 

@@ -364,6 +364,37 @@ local function merge(github, repository, branch, path, note, token)
     return not err and { commit = commitOf(merged) } or nil, err
 end
 
+local function move(github, repository, branch, tip, from, to, note, token)
+    local name, err = source(repository, branch)
+    err = err or not tip and { kind = "refused" } or nil
+    local function step(method, address, body)
+        local data = {}
+        if not err then
+            data, err = call(github, method, API .. name .. address, token, body)
+        end
+        return data
+    end
+    local sha = note.sha
+    if note.text then
+        sha = step("POST", "/git/blobs", { content = github.base64(note.text), encoding = "base64" }).sha
+    end
+    local tree = step("POST", "/git/trees", {
+        base_tree = tip,
+        tree = {
+            { path = to, mode = note.mode, type = "blob", sha = sha },
+            { path = from, mode = note.mode, type = "blob", sha = github.null() },
+        },
+    })
+    local commit = commitOf(step("POST", "/git/commits", {
+        message = "Rename " .. from .. " to " .. to,
+        tree = tree.sha,
+        parents = { tip },
+    }))
+    err = err or not commit and { kind = "refused" } or nil
+    step("PATCH", "/git/refs/heads/" .. escaped(branch or ""), { sha = commit, force = false })
+    return not err and { commit = commit } or nil, err
+end
+
 local function protected(fetch, ...)
     local ok, result, err = pcall(fetch, ...)
     if not ok then
@@ -411,6 +442,10 @@ end
 
 function GitHub:merge(repository, branch, path, note, token)
     return protected(merge, self, repository, branch, path, note, token)
+end
+
+function GitHub:move(repository, branch, tip, from, to, note, token)
+    return protected(move, self, repository, branch, tip, from, to, note, token)
 end
 
 return GitHub

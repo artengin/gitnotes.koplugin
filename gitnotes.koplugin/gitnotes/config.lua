@@ -162,13 +162,18 @@ function Config:changes(folder)
     return entry and entry.changes or {}
 end
 
-function Config:mark(folder, path, change)
+function Config:move(folder, from, to, change)
     local entry = self:entry(folder)
     if entry then
         entry.changes = entry.changes or {}
-        entry.changes[path] = change
+        entry.changes[from] = nil
+        entry.changes[to] = change
         saved(self, "repositories", self:entries())
     end
+end
+
+function Config:mark(folder, path, change)
+    self:move(folder, path, path, change)
 end
 
 function Config:unsent()

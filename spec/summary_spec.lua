@@ -292,6 +292,17 @@ describe("summary of a run", function()
         assert.are.equal("artengin/work: no changes", text)
     end)
 
+    it("does not call a run that only took a name back a run without changes", function()
+        local text = texts.run({
+            results = {
+                { repository = WORK, summary = changes({ sent = 0, unsent = {}, kept = {}, lost = { "B.md" } }) },
+            },
+            left = {},
+        })
+
+        assert.is_truthy(text:find("the name given on the reader is gone: 1\nB.md", 1, true))
+    end)
+
     it("groups the notes that were not sent by the reason", function()
         local text = texts.run({
             results = {
@@ -306,8 +317,10 @@ describe("summary of a run", function()
                             { path = "4.md", reason = "denied", detail = "No access" },
                             { path = "5.md", reason = "denied", detail = "No access" },
                             { path = "8.md", reason = "kept" },
+                            { path = "10.md", reason = "occupied" },
                         },
                         kept = { "6.md" },
+                        lost = { "11.md" },
                     }),
                 },
                 {
@@ -333,6 +346,8 @@ describe("summary of a run", function()
                 "3.md",
                 "Changed on GitHub too, your version is kept: 1",
                 "8.md",
+                "Not sent, GitHub has another note with this name, rename the note again: 1",
+                "10.md",
                 "Not sent, the token needs the Contents: Read and write permission: 2",
                 "4.md",
                 "5.md",
@@ -342,6 +357,8 @@ describe("summary of a run", function()
                 "GitHub answered: 2.md does not match",
                 "Changed on GitHub, coming back to the reader: 1",
                 "6.md",
+                "Deleted or renamed on GitHub, the name given on the reader is gone: 1",
+                "11.md",
                 "",
                 "artengin/obsidian",
                 "Downloaded: 0",

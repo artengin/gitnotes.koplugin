@@ -21,7 +21,7 @@ local function unchanged(summary)
         and summary.moved == 0
         and summary.deleted == 0
         and (summary.sent or 0) == 0
-        and count(summary.unsent) + count(summary.kept) == 0
+        and count(summary.unsent) + count(summary.kept) + count(summary.lost) == 0
         and count(summary.modified) + count(summary.failed) + count(summary.undeleted) == 0
         and not summary.previous
         and not summary.renamed
@@ -55,6 +55,7 @@ function Summary.new(lang)
     local UNSENT_REASONS = {
         { "conflict", _("Changed both here and on GitHub, not sent: %1") },
         { "kept", _("Changed on GitHub too, your version is kept: %1") },
+        { "occupied", _("Not sent, GitHub has another note with this name, rename the note again: %1") },
         { "token", _("Not sent, sending needs a token with the Contents: Read and write permission: %1") },
         { "denied", _("Not sent, the token needs the Contents: Read and write permission: %1") },
         { "refused", _("Not sent, will be sent next time: %1") },
@@ -196,6 +197,12 @@ function Summary.new(lang)
         addUnsent(lines, summary.unsent or {})
         if count(summary.kept) > 0 then
             table.insert(lines, pathList(_("Changed on GitHub, coming back to the reader: %1"), summary.kept))
+        end
+        if count(summary.lost) > 0 then
+            table.insert(
+                lines,
+                pathList(_("Deleted or renamed on GitHub, the name given on the reader is gone: %1"), summary.lost)
+            )
         end
         if count(summary.modified) > 0 then
             table.insert(lines, pathList(_("Changed on the reader, left as is: %1"), summary.modified))

@@ -107,4 +107,30 @@ describe("system metadata", function()
             collections = "/notes/A.md",
         }, forgotten)
     end)
+
+    it("carries what KOReader remembers about a note over to its new name", function()
+        local carried = {}
+        local function carry(place)
+            return function(...)
+                carried[place] = { select(select("#", ...) > 2 and 2 or 1, ...) }
+            end
+        end
+        for _, name in ipairs(MODULES) do
+            package.loaded[name] = {}
+        end
+        package.loaded["gitnotes/system"] = nil
+        package.loaded["ui/widget/booklist"] = { resetBookInfoCache = carry("list") }
+        package.loaded["docsettings"] = { updateLocation = carry("sidecar") }
+        package.loaded["readhistory"] = { updateItem = carry("history") }
+        package.loaded["readcollection"] = { updateItem = carry("collections") }
+
+        require("gitnotes/system").metadata.moved("/notes/A.md", "/notes/B.md")
+
+        assert.are.same({
+            list = { "/notes/A.md" },
+            sidecar = { "/notes/A.md", "/notes/B.md" },
+            history = { "/notes/A.md", "/notes/B.md" },
+            collections = { "/notes/A.md", "/notes/B.md" },
+        }, carried)
+    end)
 end)
