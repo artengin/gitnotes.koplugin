@@ -75,6 +75,9 @@ local function harness(responses)
     local github = GitHub.new({
         request = request,
         decode = decode,
+        null = function()
+            return NULL
+        end,
         encode = function(value)
             table.insert(state.encoded, value)
             return "json of " .. (value.message or value.commit_message or "tree")
@@ -1156,6 +1159,130 @@ describe("github.merge", function()
 
         assert.are.same({ nil, { kind = "repository" } }, { github:merge("owner", "main", "A.md", MINE, TOKEN) })
         assert.are.same({ nil, { kind = "branch" } }, { github:merge("owner/notes", "", "A.md", MINE, TOKEN) })
+        assert.are.equal(0, #state.params)
+    end)
+end)
+
+describe("github.move", function()
+    local MOVED = "89abcdef0123456789abcdef0123456789abcdef"
+    local NOTE = { sha = "aaaa", mode = "100755" }
+
+    local function answers(replaced)
+        local list =
+            { reply(201, { sha = "tree" }), reply(201, { sha = MOVED }), reply(200, { ref = "refs/heads/main" }) }
+        for index, response in pairs(replaced or {}) do
+            list[index] = response
+        end
+        return list
+    end
+
+    local function move(replaced)
+        local github, state = harness(answers(replaced))
+        local result, err = github:move("owner/notes", "main", COMMIT, "Work/Plan.md", "Work/Next.md", NOTE, TOKEN)
+        return result, err, #state.params
+    end
+
+    it("gives the note its new name and takes the old one away in one commit on top of the given one", function()
+        local github, state = harness(answers())
+
+        local result, err =
+            github:move("owner/notes.git", "fix/#1", COMMIT, "Work/My plan.md", "Work/Next.md", NOTE, TOKEN)
+
+        assert.is_nil(err)
+        assert.are.same({ commit = MOVED }, result)
+        local requests = {}
+        for _, params in ipairs(state.params) do
+            assert.are.equal("Bearer " .. TOKEN, params.headers.authorization)
+            table.insert(requests, params.method .. " " .. params.url)
+        end
+        local api = "https://api.github.com/repos/owner/notes/"
+        assert.are.same({
+            "POST " .. api .. "git/trees",
+            "POST " .. api .. "git/commits",
+            "PATCH " .. api .. "git/refs/heads/fix/%231",
+        }, requests)
+        assert.are.same({
+            {
+                base_tree = COMMIT,
+                tree = {
+                    { path = "Work/Next.md", mode = "100755", type = "blob", sha = "aaaa" },
+                    { path = "Work/My plan.md", mode = "100755", type = "blob", sha = NULL },
+                },
+            },
+            { message = "Rename Work/My plan.md to Work/Next.md", tree = "tree", parents = { COMMIT } },
+            { sha = MOVED, force = false },
+        }, state.encoded)
+    end)
+
+    it("sends the text of the reader as a blob of any bytes when the note was edited too", function()
+        local github, state = harness({ reply(201, { sha = "blob" }), unpack(answers()) })
+        local note = { sha = "aaaa", mode = "100644", text = "mine" }
+
+        local result = github:move("owner/notes", "main", COMMIT, "A.md", "B.md", note, TOKEN)
+
+        assert.are.same({ commit = MOVED }, result)
+        assert.are.equal("POST", state.params[1].method)
+        assert.are.equal("https://api.github.com/repos/owner/notes/git/blobs", state.params[1].url)
+        assert.are.same({ content = "base64 of mine", encoding = "base64" }, state.encoded[1])
+        assert.are.same({
+            { path = "B.md", mode = "100644", type = "blob", sha = "blob" },
+            { path = "A.md", mode = "100644", type = "blob", sha = NULL },
+        }, state.encoded[2].tree)
+        assert.are.equal(4, #state.params)
+    end)
+
+    it("does not build the commit when GitHub does not take the text", function()
+        local github, state = harness({ reply(422, { message = "Invalid" }) })
+
+        local result, err = github:move("owner/notes", "main", COMMIT, "A.md", "B.md", { sha = "aaaa", text = "mine" })
+
+        assert.is_nil(result)
+        assert.are.same({ kind = "refused", detail = "Invalid" }, err)
+        assert.are.equal(1, #state.params)
+    end)
+
+    it("stops at the failed request and names the failure", function()
+        for step = 1, 3 do
+            for _, case in ipairs({
+                { reply(401), { kind = "auth" } },
+                { reply(403, { message = "No access" }), { kind = "denied", detail = "No access" } },
+                { reply(404, { message = "Not Found" }), { kind = "denied", detail = "Not Found" } },
+                { reply(403, {}, { ["retry-after"] = "60" }), { kind = "rate_limit" } },
+                { reply(409, { message = "Empty" }), { kind = "refused", detail = "Empty" } },
+                { reply(422, { message = "Not a fast forward" }), { kind = "refused", detail = "Not a fast forward" } },
+                { reply(502, { message = "Oops" }), { kind = "refused", detail = "Oops" } },
+                { { code = "wantread" }, { kind = "timeout" } },
+                { { result = 1, code = 200, body = "", throw = "boom" }, { kind = "response" } },
+            }) do
+                local result, err, requests = move({ [step] = case[1] })
+
+                assert.is_nil(result)
+                assert.are.same(case[2], err)
+                assert.are.equal(step, requests)
+            end
+        end
+    end)
+
+    it("does not move the branch to a commit GitHub did not name", function()
+        local result, err, requests = move({ [2] = reply(201, { sha = "short" }) })
+
+        assert.is_nil(result)
+        assert.are.same({ kind = "refused" }, err)
+        assert.are.equal(2, requests)
+    end)
+
+    it("sends nothing without a repository, a branch or a commit to build on", function()
+        local github, state = harness({})
+
+        assert.are.same(
+            { nil, { kind = "repository" } },
+            { github:move("owner", "main", COMMIT, "A.md", "B.md", NOTE) }
+        )
+        assert.are.same({ nil, { kind = "branch" } }, { github:move("owner/notes", "", COMMIT, "A.md", "B.md", NOTE) })
+        assert.are.same(
+            { nil, { kind = "refused" } },
+            { github:move("owner/notes", "main", nil, "A.md", "B.md", NOTE) }
+        )
         assert.are.equal(0, #state.params)
     end)
 end)

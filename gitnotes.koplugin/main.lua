@@ -3,6 +3,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local CreDocument = require("document/credocument")
 local DataStorage = require("datastorage")
 local Device = require("device")
+local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local LuaSettings = require("luasettings")
@@ -65,6 +66,11 @@ local UNSENT_STATES = {
         question = _("Bring %1 back? The next synchronization will download it from GitHub."),
         confirm = _("Bring back"),
     },
+    renamed = {
+        label = _("Renamed: %1"),
+        question = _("Rename %1 back to %2?"),
+        confirm = _("Rename back"),
+    },
     restore = { label = _("To be undone: %1") },
 }
 local EDIT_REFUSALS = {
@@ -78,7 +84,15 @@ local DELETE_REFUSALS = {
 local CREATE_REFUSALS = {
     source = EDIT_REFUSALS.source,
     name = _("This name cannot be used for a note. Choose another name."),
+    symbols = _("A note name cannot have the signs # ^ [ ]. Choose another name."),
     taken = _("A note with this name already exists. Choose another name."),
+}
+local RENAME_REFUSALS = {
+    name = CREATE_REFUSALS.name,
+    symbols = CREATE_REFUSALS.symbols,
+    taken = _("This name is taken by another note or by a change that is not sent yet. Choose another name."),
+    source = EDIT_REFUSALS.source,
+    file = _("Cannot rename the note."),
 }
 local DELETE_QUESTION =
     _("Delete %1 with its bookmarks and highlights? If it is on GitHub, the next synchronization will delete it there.")
@@ -493,6 +507,29 @@ local function showStatus(folder, version)
     }, "\n"))
 end
 
+local function replaceRenaming(manager)
+    local renameFile = manager.renameFile
+    manager.renameFile = function(ui, file, basename, is_file)
+        local note = is_file and noteOf(file)
+        local name = Text.trimmed(basename)
+        local reason = "unknown"
+        if note then
+            reason = notes:refusal(note, name)
+        end
+        if reason == "unknown" then
+            renameFile(ui, file, basename, is_file)
+        elseif not reason then
+            local renamed = notes:rename(note, name)
+            refreshFiles()
+            if not renamed then
+                showText(RENAME_REFUSALS.file)
+            end
+        elseif reason ~= "same" then
+            showText(RENAME_REFUSALS[reason])
+        end
+    end
+end
+
 local GitNotes = WidgetContainer:extend({
     name = "gitnotes",
     is_doc_only = false,
@@ -506,6 +543,8 @@ function GitNotes:init()
     end
     if document then
         self:replaceDeletion(self.ui.status)
+    elseif self.ui.renameFile then
+        replaceRenaming(self.ui)
     end
     self.ui.menu:registerToMainMenu(self)
     if self.ui.addFileDialogButtons then
@@ -734,16 +773,32 @@ end
 
 function GitNotes:unsentItem(folder, change)
     local state = UNSENT_STATES[change.state]
+    local path, from = change.path, change.from
+    local name = from and from .. " → " .. path:match("[^/]+$") or path
     return {
-        text = T(state.label, change.path),
-        help_text = change.path,
+        text = T(state.label, name),
+        help_text = name,
         enabled = state.question ~= nil,
         keep_menu_open = true,
         callback = function(touchmenu)
-            showQuestion(T(state.question, change.path), state.confirm, function()
-                notes:cancel(folder, change.path)
-                touchmenu.item_table = self:unsentItems(folder)
-                touchmenu:updateItems()
+            showQuestion(T(state.question, path, from), state.confirm, function()
+                local open = self.ui.document and noteOf(self.ui.document.file)
+                local isOpen = from and open and open.folder == folder and open.relative == path
+                if isOpen then
+                    self.ui:handleEvent(Event:new("CloseReaderMenu"))
+                    self:leaveDocument()
+                end
+                local cancelled, reason = notes:cancel(folder, path)
+                if not cancelled then
+                    showText(RENAME_REFUSALS[reason])
+                end
+                if from then
+                    refreshFiles()
+                end
+                if not isOpen then
+                    touchmenu.item_table = self:unsentItems(folder)
+                    touchmenu:updateItems()
+                end
             end)
         end,
     }

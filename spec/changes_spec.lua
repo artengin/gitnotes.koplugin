@@ -199,6 +199,105 @@ describe("changes.decide for a restored note", function()
     end)
 end)
 
+describe("changes of a renamed note", function()
+    local RENAMED = { kind = "edited", commit = "c1", sent = "s1", seen = "s2", from = "A.md" }
+
+    it("remember the old name through an edit, a cancelled edit and a kept version", function()
+        assert.are.same(RENAMED, Changes.edited(RENAMED, "c2"))
+        assert.are.equal("A.md", Changes.restored(RENAMED).from)
+        assert.are.equal("A.md", Changes.kept(RENAMED, "s3").from)
+    end)
+
+    it("forget the old name when the note is deleted or is no longer renamed", function()
+        local plain = { kind = "edited", commit = "c1", sent = "s1", seen = "s2" }
+
+        assert.are.same(
+            { kind = "deleted", commit = "c1", sent = "s1", seen = "s2" },
+            Changes.deleted(RENAMED, BASE, "c2")
+        )
+        assert.are.same(plain, Changes.plain(RENAMED))
+        assert.are.equal("A.md", RENAMED.from)
+    end)
+
+    it("mark a new name with the old one and keep what the note already carried", function()
+        assert.are.same({ kind = "edited", commit = "c1", from = "A.md" }, Changes.named(nil, "A.md", "c1"))
+        assert.are.same(
+            RENAMED,
+            Changes.named({ kind = "edited", commit = "c1", sent = "s1", seen = "s2" }, "A.md", "c2")
+        )
+        assert.are.same(
+            { kind = "restore", commit = "c1" },
+            Changes.named({ kind = "restore", commit = "c1" }, nil, "c2")
+        )
+        assert.are.equal("edited", Changes.named({ kind = "deleted", commit = "c1" }, "A.md", "c2").kind)
+    end)
+
+    local function decide(cases)
+        for index, case in ipairs(cases) do
+            local change = { kind = case.kind or "edited", sent = case.sent, from = "A.md" }
+            assert.are.same({ case.action, case.nameOnly }, { Changes.renamed(change, case) }, "case " .. index)
+        end
+    end
+
+    it("send the name alone, with the text or after the text, as GitHub has the old name", function()
+        decide({
+            { base = BASE, file = BASE, remote = BASE, action = "move", nameOnly = true },
+            { base = BASE, file = BASE, remote = THEIRS, action = "move", nameOnly = true },
+            { base = BASE, file = "", empty = true, remote = BASE, action = "move", nameOnly = true },
+            { base = BASE, file = MINE, kind = "restore", remote = THEIRS, action = "move", nameOnly = true },
+            { base = BASE, file = MINE, remote = BASE, action = "move", nameOnly = false },
+            { base = BASE, file = MINE, remote = MINE, action = "move", nameOnly = true },
+            { base = BASE, file = MINE, remote = MINE, sent = MINE, action = "move", nameOnly = true },
+            { base = BASE, file = "newer", remote = MINE, sent = MINE, action = "move", nameOnly = false },
+            { base = BASE, file = MINE, remote = THEIRS, action = "conflict", nameOnly = false },
+            { base = BASE, file = MINE, remote = THEIRS, sent = "lost", action = "conflict", nameOnly = false },
+        })
+    end)
+
+    it("do not send a name GitHub has for another note", function()
+        decide({
+            {
+                base = BASE,
+                file = BASE,
+                remote = BASE,
+                target = THEIRS,
+                busy = true,
+                action = "occupied",
+                nameOnly = true,
+            },
+            { base = BASE, file = MINE, remote = BASE, busy = true, action = "occupied", nameOnly = false },
+        })
+    end)
+
+    it("follow GitHub when it has the old name no more", function()
+        decide({
+            { base = BASE, file = BASE, action = "revert", nameOnly = true },
+            { base = BASE, file = MINE, kind = "restore", action = "revert", nameOnly = true },
+            { base = BASE, file = MINE, action = "detach", nameOnly = false },
+            { base = BASE, file = BASE, target = BASE, action = "adopt", nameOnly = true },
+            { base = BASE, file = BASE, target = THEIRS, busy = true, action = "adopt", nameOnly = true },
+            { base = BASE, file = MINE, target = MINE, action = "detach", nameOnly = false },
+            { base = BASE, file = MINE, target = THEIRS, action = "detach", nameOnly = false },
+        })
+    end)
+
+    it("go away when the renamed file is not there", function()
+        decide({
+            { base = BASE, remote = BASE, action = "release", nameOnly = false },
+            { base = BASE, remote = THEIRS, kind = "restore", action = "release", nameOnly = true },
+        })
+    end)
+
+    it("are listed as renamed while the file is there or out of sight", function()
+        assert.are.equal("renamed", Changes.state(RENAMED, { base = BASE, file = BASE }))
+        assert.are.equal("renamed", Changes.state(RENAMED, { base = BASE, file = MINE }))
+        assert.are.equal("renamed", Changes.state(RENAMED, { base = BASE, file = "", empty = true }))
+        assert.are.equal("renamed", Changes.state(RENAMED, { hidden = true }))
+        assert.are.equal("renamed", Changes.state({ kind = "restore", from = "A.md" }, { base = BASE, file = MINE }))
+        assert.is_nil(Changes.state(RENAMED, { base = BASE }))
+    end)
+end)
+
 describe("changes.state", function()
     it("names an edited, a new and a deleted note", function()
         assert.are.equal("edited", Changes.state({ kind = "edited" }, { base = BASE, file = MINE }))

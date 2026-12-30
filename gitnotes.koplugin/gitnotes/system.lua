@@ -68,6 +68,7 @@ return {
             require("readcollection"):removeItem(path)
         end,
         moved = function(from, to)
+            require("ui/widget/booklist").resetBookInfoCache(from)
             require("docsettings").updateLocation(from, to)
             require("readhistory"):updateItem(from, to)
             require("readcollection"):updateItem(from, to)
@@ -100,6 +101,9 @@ return {
         end,
         encode = function(value)
             return require("rapidjson").encode(value)
+        end,
+        null = function()
+            return require("rapidjson").null
         end,
         base64 = function(text)
             return (require("mime").b64(text))

@@ -1,5 +1,6 @@
 local Blob = require("gitnotes/blob")
 local Changes = require("gitnotes/changes")
+local Files = require("gitnotes/files")
 local GitHub = require("gitnotes/github")
 local Manifest = require("gitnotes/manifest")
 local Paths = require("gitnotes/paths")
@@ -24,10 +25,8 @@ local FILE_ERRORS = { http = true }
 local STOP_ALL = { cancelled = true, offline = true, proxy = true, certificate = true }
 local NOTES_TEMPORARY = "^%.gitnotes%-.+%.tmp$"
 local CACHE_TEMPORARY = "%.tmp$"
-
-local function extension(path)
-    return path:match("(%.[^./]*)$") or ""
-end
+local ORDER = { move = 1, conflict = 3 }
+local COUNTED = { send = true, delete = true, move = true }
 
 local function isEmpty(fs, path)
     return fs.size(path) == 0
@@ -133,36 +132,14 @@ local function delete(sync, job, path)
     end
 end
 
-local function renamed(sync, from, to, middle)
-    local fs = sync.fs
-    local hops = { from, to }
-    if middle then
-        hops = { from, middle, to }
-    end
-    local ok = fs.makePath(dirname(to))
-    local at = 1
-    while ok and at < #hops do
-        ok = fs.rename(hops[at], hops[at + 1])
-        if ok then
-            sync.metadata.moved(hops[at], hops[at + 1])
-            at = at + 1
-        end
-    end
-    if at > 1 and not ok and fs.rename(hops[at], from) then
-        sync.metadata.moved(hops[at], from)
-    end
-    return ok
-end
-
 local function relocate(sync, job, move, later)
     local fs, entry = sync.fs, move.entry
-    local from, to = job.notes .. "/" .. move.from, job.notes .. "/" .. entry.path
+    local from, to = job.notes .. "/" .. move.from, job.notes .. "/" .. (job.names[entry.path] or entry.path)
     local caseOnly = sync.lower(move.from) == sync.lower(entry.path)
     local movable = fs.mode(from) == "file" and (caseOnly or fs.mode(to) == nil)
     local damaged = movable and entry.size > 0 and isEmpty(fs, from)
     if movable and (damaged or Blob.file(sync, from) == entry.sha) then
-        local middle = caseOnly and dirname(from) .. "/.gitnotes-" .. entry.sha .. extension(entry.path) or nil
-        local moved = renamed(sync, from, to, middle)
+        local moved = Files.move(sync, from, to, entry.sha)
         if moved then
             dropCopy(sync, move.from)
             prune(fs, job.notes, dirname(move.from))
@@ -185,6 +162,10 @@ local function relocate(sync, job, move, later)
     end
 end
 
+local function placeOf(job, path)
+    return job.names[path] or path
+end
+
 local function temporaryOf(job, entry)
     return job.notes .. "/.gitnotes-" .. entry.sha .. ".tmp"
 end
@@ -195,13 +176,14 @@ end
 
 local function settled(sync, job, entry, existing, temporary)
     local fs, summary = sync.fs, job.summary
-    local full = job.notes .. "/" .. entry.path
+    local place = placeOf(job, entry.path)
+    local full = job.notes .. "/" .. place
     local placed = false
     if entry.size < LFS_SIZE and startsWith(fs.readFile(temporary) or "", LFS_PREFIX) then
-        if not existing or removed(sync, job, entry.path, true) then
+        if not existing or removed(sync, job, place, true) then
             record(job.current, entry.path, entry.sha, true)
         else
-            table.insert(summary.undeleted, entry.path)
+            table.insert(summary.undeleted, place)
         end
     else
         placed = fs.makePath(dirname(full))
@@ -210,9 +192,10 @@ local function settled(sync, job, entry, existing, temporary)
             and fs.rename(temporary, full)
         if placed then
             record(job.current, entry.path, entry.sha)
+            job.received[entry.path] = true
             summary.downloaded = summary.downloaded + 1
         else
-            table.insert(summary.failed, entry.path)
+            table.insert(summary.failed, place)
         end
     end
     return placed
@@ -246,7 +229,7 @@ local function fetched(sync, job, entry, existing)
     if ok then
         placed = settled(sync, job, entry, existing, temporary)
     elseif not err or FILE_ERRORS[err.kind] then
-        table.insert(job.summary.failed, entry.path)
+        table.insert(job.summary.failed, placeOf(job, entry.path))
     else
         stop = err
     end
@@ -275,13 +258,14 @@ end
 
 local function download(sync, job, entry, fetch)
     local fs, current = sync.fs, job.current
-    local full = job.notes .. "/" .. entry.path
+    local place = placeOf(job, entry.path)
+    local full = job.notes .. "/" .. place
     local stop, missed
     local existing = fs.mode(full) == "file" and Blob.file(sync, full)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
         record(current, entry.path, entry.sha)
-    elseif existing and known and existing ~= known and not isEmpty(fs, full) and not job.replaced[entry.path] then
+    elseif existing and known and existing ~= known and not isEmpty(fs, full) and not job.replaced[place] then
         table.insert(job.summary.modified, entry.path)
     else
         stop, missed = fetch(sync, job, entry, existing)
@@ -439,32 +423,64 @@ local function unsent(job, path, reason, detail)
     table.insert(job.summary.unsent, { path = path, reason = reason, detail = detail })
 end
 
-local function finished(sync, job, path)
+local function finished(sync, job, path, left)
     local stop = saved(sync, job)
     if not stop then
-        sync.mark(path, nil)
+        sync.mark(path, left)
     end
     return stop
 end
 
+local function nameLeft(change, answer)
+    local left
+    if answer and change.from then
+        left = { kind = "edited", commit = answer.commit, from = change.from }
+    end
+    return left
+end
+
 local function sendText(sync, job, path, change, known)
+    local at = change.from or path
     local text = sync.fs.readFile(job.notes .. "/" .. path)
     local answer, err
-    if known.remote and job.current.files[path] ~= known.remote then
-        record(job.current, path, known.remote)
+    if known.remote and job.current.files[at] ~= known.remote then
+        record(job.current, at, known.remote)
         err = saved(sync, job)
     end
     if not text then
         err = { kind = "refused" }
     elseif not err then
         local sha = Blob.text(sync, text)
-        sync.mark(path, { kind = change.kind, commit = change.commit, sent = sha })
-        answer, err = sync.github:put(sync.repository, sync.branch, path, text, known.remote, job.token)
+        sync.mark(path, { kind = change.kind, commit = change.commit, sent = sha, from = change.from })
+        answer, err = sync.github:put(sync.repository, sync.branch, at, text, known.remote, job.token)
         if answer then
-            record(job.current, path, sha)
+            record(job.current, at, sha)
         elseif err.kind == "denied" then
             sync.mark(path, change)
         end
+    end
+    return answer, err, nameLeft(change, answer)
+end
+
+local function sendMove(sync, job, path, change, known)
+    local from = change.from
+    local isEdited = not known.nameOnly
+    local text = isEdited and sync.fs.readFile(job.notes .. "/" .. path) or nil
+    local answer, err = nil, { kind = "refused" }
+    if text then
+        local sent = Blob.text(sync, text)
+        sync.mark(path, { kind = change.kind, commit = change.commit, sent = sent, from = from })
+    end
+    if text or not isEdited then
+        local note = { sha = known.remote, mode = known.mode, text = text }
+        local tip = job.tip or job.remote.commit
+        answer, err = sync.github:move(sync.repository, sync.branch, tip, from, path, note, job.token)
+    end
+    if answer then
+        forget(job.current, from)
+        record(job.current, path, known.file)
+    elseif text and (err.kind == "denied" or err.kind == "refused") then
+        sync.mark(path, change)
     end
     return answer, err
 end
@@ -491,16 +507,17 @@ local function withheld(_sync, job, path)
 end
 
 local function sendMerge(sync, job, path, change, known)
+    local at = change.from or path
     local text = sync.fs.readFile(job.notes .. "/" .. path)
     local answer, err = nil, { kind = "refused" }
     if text then
         local note = { text = text, base = known.base, commit = change.commit, mode = known.mode }
-        answer, err = sync.github:merge(sync.repository, sync.branch, path, note, job.token)
+        answer, err = sync.github:merge(sync.repository, sync.branch, at, note, job.token)
         if answer then
-            record(job.current, path, Blob.text(sync, text))
+            record(job.current, at, Blob.text(sync, text))
         end
     end
-    return answer, err
+    return answer, err, nameLeft(change, answer)
 end
 
 local function sending(send, otherwise)
@@ -512,15 +529,19 @@ local function sending(send, otherwise)
         else
             local number = job.sending + 1
             job.outgoing = math.max(job.outgoing, number)
-            local answer, err = nil, { kind = "cancelled" }
+            local answer, err, left = nil, { kind = "cancelled" }, nil
             if sync.sending(number, job.outgoing) then
-                answer, err = send(sync, job, path, change, known)
+                answer, err, left = send(sync, job, path, change, known)
             end
             if answer then
                 job.sending = number
                 job.tip = answer.commit or sync.branch
-                job.summary.sent = job.summary.sent + 1
-                stop = finished(sync, job, path)
+                if left then
+                    job.again[path] = true
+                else
+                    job.summary.sent = job.summary.sent + 1
+                end
+                stop = finished(sync, job, path, left)
             elseif err.kind == "denied" then
                 job.denied = err
                 stop = unable(sync, job, path, change, known)
@@ -543,7 +564,7 @@ local REQUESTS = {
 }
 
 local function copyPath(sync, job, path)
-    local ending = extension(path)
+    local ending = Files.extension(path)
     local stem = path:sub(1, #path - #ending) .. " (device " .. sync.today()
     local result, number = stem .. ")" .. ending, 1
     while job.taken[sync.lower(result)] or sync.fs.mode(job.notes .. "/" .. result) do
@@ -556,6 +577,7 @@ end
 local function takeTheirs(sync, job, path, change)
     sync.mark(path, Changes.restored(change))
     job.replaced[path] = true
+    job.again[path] = change.from
 end
 
 local function keepBoth(sync, job, path, change)
@@ -618,6 +640,8 @@ end
 local merging = sending(sendMerge, ask)
 
 local ACTIONS = {
+    send = REQUESTS.send,
+    delete = REQUESTS.delete,
     release = function(sync, _job, path)
         sync.mark(path, nil)
     end,
@@ -650,18 +674,77 @@ local ACTIONS = {
     end,
 }
 
-local function knownOf(sync, job, path, entries, taken)
-    local current, entry = job.current, entries[path] or {}
-    local base = not current.lfs[path] and current.files[path] or nil
+local function knownOf(sync, job, path, change)
+    local current, entries = job.current, job.entries
+    local at = change.from or path
+    local entry = entries[at] or {}
+    local base = not current.lfs[at] and current.files[at] or nil
     local known = Blob.known(sync, job.notes, path, base)
+    local isTaken = job.taken[sync.lower(path)] == true
     known.remote, known.mode = entry.sha, entry.mode
-    known.twin = not entry.sha and taken[sync.lower(path)] == true
+    if change.from then
+        known.target = entries[path] and entries[path].sha
+        known.busy = isTaken and sync.lower(path) ~= sync.lower(at)
+    else
+        known.twin = not entry.sha and isTaken
+    end
     return known
 end
 
-local function questionsLast(a, b)
-    local isAsked, isAskedNext = a.action == "conflict", b.action == "conflict"
-    return isAskedNext and not isAsked or isAsked == isAskedNext and byPath(a, b)
+local decided
+
+local RENAMES = {
+    move = sending(sendMove),
+    conflict = ACTIONS.conflict,
+    release = ACTIONS.release,
+    occupied = function(_sync, job, path)
+        unsent(job, path, "occupied")
+    end,
+    adopt = function(sync, job, path, change, known)
+        forget(job.current, change.from)
+        record(job.current, path, known.file)
+        return finished(sync, job, path)
+    end,
+    detach = function(sync, job, path, change, known)
+        forget(job.current, change.from)
+        if known.target and known.target == known.base then
+            record(job.current, path, known.target)
+        end
+        local stop = saved(sync, job)
+        if not stop then
+            local mark = Changes.plain(change)
+            sync.mark(path, mark)
+            local item = decided(sync, job, path, mark)
+            stop = item.act(sync, job, path, mark, item.known)
+        end
+        return stop
+    end,
+    revert = function(sync, job, path, change)
+        if Files.move(sync, job.notes .. "/" .. path, job.notes .. "/" .. change.from, "rename") then
+            dropCopy(sync, path)
+            sync.mark(path, nil)
+            job.summary.lost = job.summary.lost or {}
+            table.insert(job.summary.lost, path)
+        end
+    end,
+}
+
+function decided(sync, job, path, change)
+    local known = knownOf(sync, job, path, change)
+    local item = { path = path, change = change, known = known }
+    if change.from then
+        item.action, known.nameOnly = Changes.renamed(change, known)
+        item.act = RENAMES[item.action]
+    else
+        item.action = Changes.decide(change, known)
+        item.act = ACTIONS[item.action]
+    end
+    return item
+end
+
+local function namesFirst(a, b)
+    local rank, rankNext = ORDER[a.action] or 2, ORDER[b.action] or 2
+    return rank < rankNext or rank == rankNext and byPath(a, b)
 end
 
 local function decisions(sync, job, changes)
@@ -672,45 +755,67 @@ local function decisions(sync, job, changes)
     for _, entry in ipairs(job.remote.entries) do
         taken[sync.lower(entry.path)] = true
     end
+    job.entries, job.taken = entries, taken
     for path, change in pairs(changes) do
-        local known = knownOf(sync, job, path, entries, taken)
-        table.insert(list, { path = path, change = change, known = known, action = Changes.decide(change, known) })
+        table.insert(list, decided(sync, job, path, change))
     end
-    table.sort(list, questionsLast)
-    job.taken = taken
+    table.sort(list, namesFirst)
     return list
+end
+
+local function perform(sync, job, isDue)
+    local list = {}
+    for _, item in ipairs(decisions(sync, job, sync.changes())) do
+        if isDue(item) then
+            table.insert(list, item)
+            job.outgoing = job.outgoing + (COUNTED[item.action] and 1 or 0)
+        end
+    end
+    local stop
+    for _, item in ipairs(list) do
+        stop = stop or item.act(sync, job, item.path, item.change, item.known)
+    end
+    if not stop and job.tip then
+        job.remote, stop = fetch(sync, job.tip, job.token, job.summary)
+        job.tip = nil
+    end
+    return stop
 end
 
 local function deliver(sync, job)
     local summary = job.summary
     summary.sent, summary.unsent, summary.kept = 0, {}, {}
-    local list = decisions(sync, job, sync.changes())
-    job.sending, job.outgoing = 0, 0
-    for _, item in ipairs(list) do
-        if REQUESTS[item.action] then
-            job.outgoing = job.outgoing + 1
-        end
-    end
-    local stop
-    for _, item in ipairs(list) do
-        local act = REQUESTS[item.action] or ACTIONS[item.action]
-        stop = stop or act(sync, job, item.path, item.change, item.known)
-    end
-    if not stop and job.tip then
-        job.remote, stop = fetch(sync, job.tip, job.token, summary)
+    job.sending, job.outgoing, job.again = 0, 0, {}
+    local stop = perform(sync, job, function()
+        return true
+    end)
+    if not stop and next(job.again) then
+        stop = perform(sync, job, function(item)
+            return job.again[item.path]
+        end)
     end
     return stop
 end
 
 local function holding(sync, job)
     local held = {}
-    for path in pairs(sync.changes()) do
-        if not job.replaced[path] then
+    for path, change in pairs(sync.changes()) do
+        local from = change.from
+        if from and change.kind == "restore" then
+            job.replaced[path] = true
+        end
+        local known = from and Blob.known(sync, job.notes, path, job.current.files[from])
+        if from and (job.replaced[path] or known.empty or known.file == known.base) then
+            job.names[from] = path
+        elseif from then
+            held[sync.lower(from)] = true
+        end
+        if from or not job.replaced[path] then
             held[sync.lower(path)] = true
         end
     end
     return function(path)
-        return held[sync.lower(path)] == true
+        return not job.names[path] and held[sync.lower(path)] == true
     end
 end
 
@@ -721,8 +826,15 @@ local function complete(sync, job)
             sync.mark(path, nil)
         end
     end
-    if job.remote.commit then
-        sync.synchronized(job.remote.commit)
+    local commit = job.remote.commit
+    for from, path in pairs(job.names) do
+        local change = sync.changes()[path]
+        if change and job.received[from] then
+            sync.mark(path, { kind = "edited", commit = commit, from = from })
+        end
+    end
+    if commit then
+        sync.synchronized(commit)
     end
 end
 
@@ -737,8 +849,9 @@ end
 local function receive(sync, job, manifest)
     local fs, current = sync.fs, job.current
     local plan = Plan.build(job.remote.selected, manifest, current, function(entry)
-        local full = job.notes .. "/" .. entry.path
-        return not job.replaced[entry.path]
+        local place = placeOf(job, entry.path)
+        local full = job.notes .. "/" .. place
+        return not job.replaced[place]
             and (current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full)))
     end, holding(sync, job))
     job.unchanged = plan.total == 0 and job.text or nil
@@ -784,7 +897,7 @@ local function apply(sync, job)
         job.lowered[sync.lower(path)] = path
     end
     local stop
-    job.replaced = {}
+    job.replaced, job.names, job.received = {}, {}, {}
     if next(sync.changes()) and not Plan.isAnotherSource(manifest, current) then
         stop = deliver(sync, job)
     end

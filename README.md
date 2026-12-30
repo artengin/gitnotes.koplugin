@@ -112,7 +112,8 @@ To stop synchronizing a repository, choose **Remove** in its menu. The repositor
 - **Edit.** Open a note and choose **Edit note** in the **Git Notes** menu, or long-press the note in the file manager.
 - **Create.** Choose **New note** in the **Git Notes** menu, or long-press a folder of a repository.
 - **Delete.** **Delete note** is in the same places as **Edit note**. The delete button that KOReader shows at the end of a note does the same.
-- **Cancel.** **Unsent changes** in the menu of a repository lists what was not sent yet. Tap a change to cancel it: the next synchronization brings back the version from GitHub. A cancelled new note is deleted from the device then too.
+- **Rename.** Use the usual **Rename** of the KOReader file manager. Bookmarks and highlights stay with the note.
+- **Cancel.** **Unsent changes** in the menu of a repository lists what was not sent yet. Tap a change to cancel it: the next synchronization brings back the version from GitHub. A cancelled new note is deleted from the device then too, and a cancelled rename gives the old name back at once.
 
 <p align="center"><img src="docs/editing.gif" width="360" alt="Editing a note: a new list item, saving and sending it to GitHub"></p>
 
@@ -127,7 +128,7 @@ Other files are skipped, and so are hidden files and folders (their names start 
 
 ## Limitations
 
-- Only `.md` notes can be edited, and only with **Edit note**. Deleting, renaming or moving a file in the KOReader file manager is not sent to GitHub: to delete a note, use **Delete note**.
+- Only `.md` notes can be edited, and only with **Edit note**. Deleting or moving a file in the KOReader file manager is not sent to GitHub, and neither is renaming a folder or a file that is not a note. To delete a note, use **Delete note**.
 - Math formulas and Mermaid diagrams are shown as their source text.
 
 ## Security

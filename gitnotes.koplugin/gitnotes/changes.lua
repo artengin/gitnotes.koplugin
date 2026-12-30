@@ -4,7 +4,11 @@ local DECISIONS = {}
 
 local function changed(change, kind, commit)
     local previous = change or { commit = commit }
-    return { kind = kind, commit = previous.commit, sent = previous.sent, seen = previous.seen }
+    return { kind = kind, commit = previous.commit, sent = previous.sent, seen = previous.seen, from = previous.from }
+end
+
+local function baseOf(change, known)
+    return change.sent and change.sent == known.remote and change.sent or known.base
 end
 
 local function alike(names, path, lower)
@@ -65,12 +69,19 @@ function Changes.deleted(change, base, commit)
     local result
     if base or change and change.sent then
         result = changed(change, "deleted", commit)
+        result.from = nil
     end
     return result
 end
 
 function Changes.restored(change)
     return changed(change, "restore")
+end
+
+function Changes.named(change, from, commit)
+    local result = changed(change, change and change.kind == "restore" and "restore" or "edited", commit)
+    result.from = from
+    return result
 end
 
 function Changes.kept(change, seen)
@@ -87,7 +98,9 @@ end
 function Changes.state(change, known)
     local isEdited = known.file and not known.empty and (change.sent or known.file ~= known.base)
     local state
-    if change.kind == "restore" then
+    if change.from then
+        state = (known.hidden or known.file) and "renamed" or nil
+    elseif change.kind == "restore" then
         state = "restore"
     elseif change.kind == "deleted" then
         state = (known.hidden or not known.file) and "deleted" or nil
@@ -98,11 +111,31 @@ function Changes.state(change, known)
 end
 
 function Changes.decide(change, known)
-    local base = known.base
-    if change.sent and change.sent == known.remote then
-        base = change.sent
+    return DECISIONS[change.kind](baseOf(change, known), known)
+end
+
+function Changes.plain(change)
+    local result = changed(change, change.kind)
+    result.from = nil
+    return result
+end
+
+function Changes.renamed(change, known)
+    local base = baseOf(change, known)
+    local isNameOnly = change.kind == "restore" or known.empty or known.file == base or known.file == known.remote
+    local action
+    if not known.file then
+        action = "release"
+    elseif known.remote and known.busy then
+        action = "occupied"
+    elseif known.remote then
+        action = (isNameOnly or known.remote == base) and "move" or "conflict"
+    elseif known.target then
+        action = isNameOnly and "adopt" or "detach"
+    else
+        action = isNameOnly and "revert" or "detach"
     end
-    return DECISIONS[change.kind](base, known)
+    return action, isNameOnly
 end
 
 return Changes
