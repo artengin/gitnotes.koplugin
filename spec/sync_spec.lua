@@ -1188,13 +1188,16 @@ describe("sync downloads", function()
         assert.are.equal(note.sha, w.manifest().files["Note.md"])
     end)
 
-    it("overwrites a file the manifest does not list", function()
+    it("leaves alone a file the manifest does not list", function()
         local w = newWorld()
         w.put(NOTES .. "/Note.md", "stray")
         w.tree({ w.entry("Note.md", "new") })
 
-        assert.are.same(summary({ anonymous = true, downloaded = 1 }), w.sync())
-        assert.are.equal("new", w.read(NOTES .. "/Note.md"))
+        for _ = 1, 2 do
+            assert.are.same(summary({ anonymous = true, modified = { "Note.md" } }), w.sync())
+            assert.are.equal("stray", w.read(NOTES .. "/Note.md"))
+            assert.are.same({}, w.manifest().files)
+        end
     end)
 
     it("reads local files only for paths that have something to do", function()
@@ -1677,15 +1680,16 @@ describe("sync on a file system without case", function()
         assert.are.same({ ["Plan.md"] = gitSha("old") }, w.manifest().files)
     end)
 
-    it("overwrites a stray file once the manifest path that differs in case is deleted", function()
+    it("leaves a stray file alone once the manifest path that differs in case is deleted", function()
         local w = newWorld()
         w.put(NOTES .. "/Plan.md", "old")
         w.put(NOTES .. "/plan.md", "stray")
         w.saveManifest({ ["Plan.md"] = gitSha("old") })
         w.tree({ w.entry("plan.md", "new") })
 
-        assert.are.same(summary({ anonymous = true, deleted = 1, downloaded = 1 }), w.sync())
-        assert.are.equal("new", w.read(NOTES .. "/plan.md"))
+        assert.are.same(summary({ anonymous = true, deleted = 1, modified = { "plan.md" } }), w.sync())
+        assert.are.equal("stray", w.read(NOTES .. "/plan.md"))
+        assert.are.same({}, w.manifest().files)
     end)
 
     it("renames a path that changes only in case in two steps and keeps the bookmarks", function()
@@ -1811,6 +1815,81 @@ describe("sync with another source", function()
         w.sync()
 
         assert.are.same({}, w.confirms)
+    end)
+
+    it("asks first and changes nothing when the only note is changed and the answer is no", function()
+        local w = newWorld()
+        w.accept = false
+        w.put(NOTES .. "/Only.md", "mine")
+        w.saveManifest({ ["Only.md"] = gitSha("only") }, { branch = "draft" })
+        w.tree({ w.entry("Only.md", "only") })
+        local before = snapshot(w)
+
+        assert.are.same({ kind = "declined" }, w.sync().stop)
+        assert.are.equal(1, #w.confirms)
+        assert.are.same(before, snapshot(w))
+    end)
+
+    for name, token in pairs({ ["with a token"] = "TOKEN", ["without a token"] = false }) do
+        it("forgets a changed file the new source has too and leaves its text alone, " .. name, function()
+            local w = switched(true)
+            w.token = token or nil
+            w.put(NOTES .. "/Same.md", "same but mine")
+
+            local first, second = w.sync(), w.sync()
+
+            assert.are.same({ "Same.md" }, first.modified)
+            assert.are.same({ "Same.md" }, second.modified)
+            assert.are.equal(1, #w.confirms)
+            assert.are.equal("same but mine", w.read(NOTES .. "/Same.md"))
+            assert.are.same({ ["New.md"] = gitSha("new") }, w.manifest().files)
+            assert.are.same({}, w.sending)
+        end)
+    end
+
+    it("forgets every changed file the new source has, with the same text there or another one", function()
+        local w = switched(true)
+        local mine = { ["First.md"] = "my first", ["Second.md"] = "my second", ["Third.md"] = "my third" }
+        for path, text in pairs(mine) do
+            w.put(NOTES .. "/" .. path, text)
+        end
+        w.saveManifest({
+            ["First.md"] = gitSha("first"),
+            ["Second.md"] = gitSha("second"),
+            ["Third.md"] = gitSha("third"),
+        }, { branch = "draft" })
+        w.tree({ w.entry("First.md", "first"), w.entry("Second.md", "second there"), w.entry("Third.md", "third") })
+
+        assert.are.same({ "First.md", "Second.md", "Third.md" }, w.sync().modified)
+
+        assert.are.same({}, w.manifest().files)
+        for path, text in pairs(mine) do
+            assert.are.equal(text, w.read(NOTES .. "/" .. path))
+        end
+    end)
+
+    it("remembers a changed file the new source does not have and never sends it there", function()
+        local w = switched(true)
+        w.token = "TOKEN"
+        w.put(NOTES .. "/Gone.md", "gone but mine")
+
+        local first, second = w.sync(), w.sync()
+
+        assert.are.same({ "Gone.md" }, first.modified)
+        assert.are.same({ "Gone.md" }, second.modified)
+        assert.are.equal("gone but mine", w.read(NOTES .. "/Gone.md"))
+        assert.are.equal(gitSha("gone"), w.manifest().files["Gone.md"])
+        assert.are.same({}, w.sending)
+    end)
+
+    it("does not download a skipped LFS file again when the new source has the same one", function()
+        local w = switched(true)
+        local pointer = w.entry("video.md", LFS_POINTER)
+        w.saveManifest({ ["video.md"] = pointer.sha }, { branch = "draft", lfs = { ["video.md"] = true } })
+        w.tree({ pointer })
+
+        assert.are.same({ { path = "video.md", reason = "lfs" } }, w.sync().skipped)
+        assert.are.equal(1, #w.github.calls)
     end)
 end)
 
@@ -3669,6 +3748,96 @@ describe("sync of changes made on the reader", function()
         assert.is_nil(w.read(NOTES .. "/B.sdr"))
     end)
 
+    it("keeps the file put in the place of a renamed note that GitHub has deleted", function()
+        for _, text in ipairs({ "my own", OLD }) do
+            local w = renamedNote({ ["Other.md"] = "other" })
+            w.put(CACHE .. "/B.md", "copy")
+            w.put(NOTES .. "/A.md", text)
+            w.put(NOTES .. "/A.sdr", "my own marks")
+
+            assert.are.same(report({ deleted = 1, lost = { "B.md" } }), w.sync())
+
+            assert.are.same({ ["A.md"] = text, ["Other.md"] = "other" }, onReader(w))
+            assert.are.equal("my own marks", w.read(NOTES .. "/A.sdr"))
+            assert.is_nil(w.read(NOTES .. "/B.sdr"))
+            assert.is_nil(w.read(CACHE .. "/B.md"))
+            assert.are.same({ "tree" }, names(w))
+            assert.are.same({}, w.changes)
+            assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+        end
+    end)
+
+    it("names every renamed note GitHub has deleted when its place is taken", function()
+        local w = worldWith({ ["A.md"] = OLD, ["C.md"] = "second", ["Other.md"] = "other" })
+        push(w, { ["Other.md"] = "other" })
+        rename(w, "A.md", "B.md")
+        rename(w, "C.md", "D.md")
+        w.put(NOTES .. "/A.md", "my own")
+        w.put(NOTES .. "/C.md", "my own too")
+
+        assert.are.same(report({ deleted = 2, lost = { "B.md", "D.md" } }), w.sync())
+
+        assert.are.same({ ["A.md"] = "my own", ["C.md"] = "my own too", ["Other.md"] = "other" }, onReader(w))
+    end)
+
+    it("saves the manifest without a renamed note GitHub has deleted before the next change stops the run", function()
+        local w = renamedNote({ ["Other.md"] = "other" })
+        w.put(NOTES .. "/A.md", "my own")
+        edit(w, "New.md", "new")
+        w.github.refusals["New.md"] = { kind = "timeout" }
+
+        assert.are.same({ kind = "timeout" }, w.sync().stop)
+
+        assert.is_nil(w.changes["B.md"])
+        assert.are.same({ ["Other.md"] = gitSha("other") }, w.manifest().files)
+    end)
+
+    it("keeps the change of a renamed note GitHub has deleted when its file cannot be removed", function()
+        local w = renamedNote({ ["Other.md"] = "other" })
+        w.put(NOTES .. "/A.md", "my own")
+        w.refuse("remove", "Read-only file system", function(path)
+            return path == NOTES .. "/B.md"
+        end)
+
+        local result = w.sync()
+
+        assert.is_nil(result.lost)
+        assert.are.equal(0, result.deleted)
+        assert.are.same({ "B.md" }, result.undeleted)
+        assert.are.equal("A.md", w.changes["B.md"].from)
+        assert.are.same({ ["A.md"] = "my own", ["B.md"] = OLD, ["Other.md"] = "other" }, onReader(w))
+    end)
+
+    it("stops when the manifest cannot be saved without a renamed note GitHub has deleted", function()
+        local w = renamedNote({ ["Other.md"] = "other" })
+        w.put(NOTES .. "/A.md", "my own")
+        local copies = 0
+        w.refuse("writeFile", "No space left on device", function(path)
+            local isCopy = path == MANIFEST .. ".bak"
+            copies = copies + (isCopy and 1 or 0)
+            return isCopy and copies == 1
+        end)
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, w.sync().stop)
+        assert.are.equal("A.md", w.changes["B.md"].from)
+
+        assert.is_nil(w.sync().stop)
+        assert.are.same({}, w.changes)
+        assert.are.equal("my own", w.read(NOTES .. "/A.md"))
+    end)
+
+    it("does not take a note renamed only in case for another file in its place", function()
+        local w = worldWith({ ["A.md"] = OLD, ["Other.md"] = "other" }, { caseless = true })
+        rename(w, "A.md", "a.md")
+        w.put(NOTES .. "/a.sdr", "marks")
+        push(w, { ["C.md"] = OLD, ["Other.md"] = "other" })
+
+        assert.are.same(report({ moved = 1, lost = { "a.md" } }), w.sync())
+
+        settled(w, { ["C.md"] = OLD, ["Other.md"] = "other" })
+        assert.are.equal("marks", w.read(NOTES .. "/C.sdr"))
+    end)
+
     it("sends a note renamed and edited here as a new one when GitHub has deleted it", function()
         local w = renamedNote({ ["Other.md"] = "other" }, "mine")
 
@@ -4122,6 +4291,37 @@ describe("sync and the real path of the notes folder", function()
         assert.are.equal(NOTES, w.manifest().notes)
     end)
 
+    for name, count in pairs({ ["one by one"] = 1, ["from an archive"] = 22 }) do
+        it("leaves alone the files another folder already holds, receiving " .. name, function()
+            local w = newWorld()
+            w.put("/old/Note.md", "old")
+            w.saveManifest({ ["Note.md"] = gitSha("old") }, { notes = "/old" })
+            w.put(NOTES .. "/Note.md", "my note")
+            w.put(NOTES .. "/pic.png", "my picture")
+            w.put(NOTES .. "/Same.md", "same")
+            w.put(NOTES .. "/Empty.md", "")
+            local entries = many(w, count)
+            table.insert(entries, w.entry("Note.md", "old"))
+            table.insert(entries, w.entry("pic.png", "their picture"))
+            table.insert(entries, w.entry("Same.md", "same"))
+            table.insert(entries, w.entry("Empty.md", "text"))
+            w.tree(entries)
+
+            local result = w.sync()
+
+            assert.are.same({ "Note.md", "pic.png" }, result.modified)
+            assert.are.equal(count + 1, result.downloaded)
+            assert.are.equal(count > 1, indexOf(w.events, "archive " .. ARCHIVE) ~= nil)
+            assert.are.equal("my note", w.read(NOTES .. "/Note.md"))
+            assert.are.equal("my picture", w.read(NOTES .. "/pic.png"))
+            assert.are.equal("text", w.read(NOTES .. "/Empty.md"))
+            local files = w.manifest().files
+            assert.is_nil(files["Note.md"])
+            assert.is_nil(files["pic.png"])
+            assert.are.equal(gitSha("same"), files["Same.md"])
+        end)
+    end
+
     it("hands KOReader paths under the real path of the notes folder", function()
         local w = newWorld()
         w.aliases["/sdcard/notes"] = "/storage/notes"
@@ -4515,6 +4715,29 @@ describe("sync from an archive", function()
 
         assert.is_nil(w.sync().stop)
         assert.are.same({ "tree" }, { w.github.calls[1][1], w.github.calls[2] })
+    end)
+
+    it("fetches no archive for files it leaves alone on the reader", function()
+        local w = newWorld()
+        for _, entry in ipairs(many(w, 20)) do
+            w.put(NOTES .. "/" .. entry.path, "mine")
+        end
+
+        local result = w.sync()
+
+        assert.are.equal(20, #result.modified)
+        assert.are.equal(1, #w.github.calls)
+    end)
+
+    it("takes the archive for empty files the manifest does not list", function()
+        local w = newWorld()
+        for _, entry in ipairs(many(w, 20)) do
+            w.put(NOTES .. "/" .. entry.path, "")
+        end
+
+        assert.are.equal(20, w.sync().downloaded)
+        assert.are.equal("archive", w.github.calls[2][1])
+        assert.are.equal(2, #w.github.calls)
     end)
 
     it("counts only the downloads left after the moves", function()

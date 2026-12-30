@@ -292,6 +292,12 @@ local function knownSha(sync, job, path)
     return job.current.files[path] or (other and job.current.files[other])
 end
 
+local function isUnknown(sync, job, entry)
+    local full = job.notes .. "/" .. placeOf(job, entry.path)
+    local hasText = sync.fs.mode(full) == "file" and not isEmpty(sync.fs, full)
+    return hasText and not knownSha(sync, job, entry.path)
+end
+
 local function download(sync, job, entry, fetch)
     local fs, current = sync.fs, job.current
     local place = placeOf(job, entry.path)
@@ -301,7 +307,7 @@ local function download(sync, job, entry, fetch)
     local known = existing and knownSha(sync, job, entry.path)
     if existing == entry.sha then
         record(current, entry.path, entry.sha)
-    elseif existing and known and existing ~= known and not isEmpty(fs, full) and not job.replaced[place] then
+    elseif existing ~= known and not isEmpty(fs, full) and not job.replaced[place] then
         table.insert(job.summary.modified, entry.path)
     else
         stop, missed = fetch(sync, job, entry, existing)
@@ -406,11 +412,14 @@ local function execute(sync, job, plan)
     end
     stop = stop or saved(sync, job)
     table.sort(downloads, byPath)
-    local wanted = {}
+    local wanted, needed = {}, {}
     for _, entry in ipairs(downloads) do
         wanted[entry.path] = entry
+        if not isUnknown(sync, job, entry) then
+            table.insert(needed, entry)
+        end
     end
-    if not stop and prefersArchive(job, downloads) then
+    if not stop and prefersArchive(job, needed) then
         stop = unpacked(sync, job, wanted)
     end
     for _, entry in ipairs(downloads) do
@@ -701,10 +710,10 @@ local ACTIONS = {
     replace = function(_sync, job, path)
         job.replaced[path] = true
     end,
-    remove = function(sync, job, path, _change, known)
+    remove = function(sync, job, path, change, known)
         local stop
         if removed(sync, job, path, known.file ~= nil) then
-            forget(job.current, path)
+            forget(job.current, change.from or path)
             job.summary.deleted = job.summary.deleted + 1
             stop = finished(sync, job, path)
         else
@@ -759,13 +768,23 @@ local RENAMES = {
         end
         return stop
     end,
-    revert = function(sync, job, path, change)
-        if Files.move(sync, job.notes .. "/" .. path, job.notes .. "/" .. change.from, "rename") then
+    revert = function(sync, job, path, change, known)
+        local from = change.from
+        local file, place = job.notes .. "/" .. path, job.notes .. "/" .. from
+        local isLost, stop = false, nil
+        if sync.lower(path) ~= sync.lower(from) and sync.fs.mode(place) then
+            stop = ACTIONS.remove(sync, job, path, change, known)
+            isLost = not sync.fs.mode(file)
+        elseif Files.move(sync, file, place, "rename") then
+            isLost = true
             dropCopy(sync, path)
             sync.mark(path, nil)
+        end
+        if isLost then
             job.summary.lost = job.summary.lost or {}
             table.insert(job.summary.lost, path)
         end
+        return stop
     end,
 }
 
@@ -886,18 +905,22 @@ local function adoptName(sync, job)
     sync.repository = job.renamed
 end
 
+local function forgetChanged(sync, job)
+    local current = job.current
+    for _, entry in ipairs(job.remote.selected) do
+        local file = Blob.file(sync, job.notes .. "/" .. entry.path)
+        if file and file ~= current.files[entry.path] then
+            forget(current, entry.path)
+        end
+    end
+end
+
 local function receive(sync, job, manifest)
     local fs, current = sync.fs, job.current
-    local plan = Plan.build(job.remote.selected, manifest, current, function(entry)
-        local place = placeOf(job, entry.path)
-        local full = job.notes .. "/" .. place
-        return not job.replaced[place]
-            and (current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full)))
-    end, holding(sync, job))
-    job.unchanged = plan.total == 0 and job.text or nil
+    local isAnother = Plan.isAnotherSource(manifest, current)
     local stop
     if
-        plan.confirm
+        isAnother
         and not sync.confirm(
             { repo = manifest.repo, branch = manifest.branch },
             { repo = current.repo, branch = current.branch }
@@ -905,6 +928,16 @@ local function receive(sync, job, manifest)
     then
         stop = { kind = "declined" }
     else
+        if isAnother then
+            forgetChanged(sync, job)
+        end
+        local plan = Plan.build(job.remote.selected, manifest, function(entry)
+            local place = placeOf(job, entry.path)
+            local full = job.notes .. "/" .. place
+            return not job.replaced[place]
+                and (current.lfs[entry.path] or fs.mode(full) == "file" and (entry.size == 0 or not isEmpty(fs, full)))
+        end, holding(sync, job))
+        job.unchanged = plan.total == 0 and job.text or nil
         cleanup(fs, job.notes, NOTES_TEMPORARY)
         cleanup(fs, sync.cacheDir, CACHE_TEMPORARY)
         stop = plan.total > 0 and announced(sync, job) or execute(sync, job, plan)

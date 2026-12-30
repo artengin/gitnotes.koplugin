@@ -53,7 +53,7 @@ local function paired(files, gone, missing)
     return deletes, moves, downloads
 end
 
-function Plan.build(entries, manifest, source, exists, held)
+function Plan.build(entries, manifest, exists, held)
     local files = manifest and manifest.files or {}
     local gone, missing, listed = {}, {}, {}
     for _, entry in ipairs(entries) do
@@ -69,7 +69,7 @@ function Plan.build(entries, manifest, source, exists, held)
     end
     table.sort(gone)
     table.sort(missing, byPath)
-    local plan = { total = #gone + #missing, confirm = Plan.isAnotherSource(manifest, source) }
+    local plan = { total = #gone + #missing }
     plan.deletes, plan.moves, plan.downloads = paired(files, presentFirst(gone, exists), missing)
     return plan
 end
