@@ -14,6 +14,17 @@ function Plan.isAnotherSource(manifest, source)
         and (repositoryKey(manifest.repo) ~= repositoryKey(source.repo) or manifest.branch ~= source.branch)
 end
 
+local function presentFirst(paths, exists)
+    local present, absent = {}, {}
+    for _, path in ipairs(paths) do
+        table.insert(exists({ path = path, size = 0 }) and present or absent, path)
+    end
+    for _, path in ipairs(absent) do
+        table.insert(present, path)
+    end
+    return present
+end
+
 local function paired(files, gone, missing)
     local sources = {}
     for _, path in ipairs(gone) do
@@ -59,7 +70,7 @@ function Plan.build(entries, manifest, source, exists, held)
     table.sort(gone)
     table.sort(missing, byPath)
     local plan = { total = #gone + #missing, confirm = Plan.isAnotherSource(manifest, source) }
-    plan.deletes, plan.moves, plan.downloads = paired(files, gone, missing)
+    plan.deletes, plan.moves, plan.downloads = paired(files, presentFirst(gone, exists), missing)
     return plan
 end
 

@@ -293,6 +293,9 @@ function Config:remove(folder)
         ok, err = gone(self.fs.remove, self:manifestPath(folder) .. Manifest.BACKUP)
     end
     if ok then
+        ok, err = gone(self.fs.remove, self:manifestPath(folder) .. Manifest.JOURNAL)
+    end
+    if ok then
         ok, err = gone(self.fs.remove, self:manifestPath(folder))
     end
     if ok then

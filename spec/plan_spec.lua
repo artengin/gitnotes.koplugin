@@ -132,6 +132,18 @@ describe("plan.build", function()
         )
     end)
 
+    it("moves a file that is on the disk rather than one with the same SHA that is not", function()
+        local note = entry("Z.md", "aaaa")
+        local function onDisk(file)
+            return file.path == "B.md" and file.size == 0
+        end
+
+        assert.are.same(
+            expected({ deletes = { "A.md", "C.md" }, moves = { { from = "B.md", entry = note } } }),
+            build({ note }, manifest({ ["A.md"] = "aaaa", ["B.md"] = "aaaa", ["C.md"] = "aaaa" }), SOURCE, onDisk)
+        )
+    end)
+
     it("never moves a file from an unsafe path", function()
         local note = entry("Note.md", "aaaa")
 
