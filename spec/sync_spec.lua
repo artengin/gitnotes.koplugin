@@ -5,6 +5,7 @@ local Sync = require("gitnotes/sync")
 local NOTES = "/notes"
 local CACHE = "/data/cache/gitnotes"
 local MANIFEST = "/data/settings/gitnotes.manifest"
+local JOURNAL = MANIFEST .. ".new"
 local LFS_POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a\nsize 12345\n"
 local ARCHIVE = NOTES .. "/.gitnotes-archive.tmp"
 local TOP = "artengin-notes-0123abc/"
@@ -4891,6 +4892,326 @@ describe("sync after a break", function()
             end
         end)
         assert.is_true(checked > 40)
+    end)
+end)
+
+describe("sync after a break in receiving", function()
+    local function notesOf(w)
+        local result = {}
+        for path, content in pairs(w.files) do
+            local name = path:match("^" .. NOTES .. "/(.*%.md)$")
+            if name then
+                result[name] = content
+            end
+        end
+        return result
+    end
+
+    local function push(w, notes)
+        local entries = {}
+        for path, content in pairs(notes) do
+            table.insert(entries, w.entry(path, content))
+        end
+        table.sort(entries, function(a, b)
+            return a.path < b.path
+        end)
+        w.tree(entries)
+    end
+
+    local function synchronized(notes, setup)
+        local w = newWorld(setup)
+        local files = {}
+        for path, content in pairs(notes) do
+            w.put(NOTES .. "/" .. path, content)
+            files[path] = gitSha(content)
+        end
+        w.saveManifest(files)
+        push(w, notes)
+        return w
+    end
+
+    local function crash(w, pattern, overrides)
+        w.crashOn = pattern
+        assert.is_false(pcall(w.sync, overrides))
+        w.crashOn = nil
+    end
+
+    local function brokenAfterA()
+        local w = synchronized({ ["A.md"] = "A1", ["B.md"] = "B1" })
+        push(w, { ["A.md"] = "A2", ["B.md"] = "B2" })
+        crash(w, "^blob " .. gitSha("B2"))
+        return w
+    end
+
+    it("receives a note that changed on GitHub again after the break", function()
+        local w = brokenAfterA()
+        assert.are.equal("A2", w.read(NOTES .. "/A.md"))
+        assert.are.equal(gitSha("A1"), w.manifest().files["A.md"])
+        push(w, { ["A.md"] = "A3", ["B.md"] = "B2" })
+
+        local result = w.sync()
+
+        assert.are.same({}, result.modified)
+        assert.are.same({ ["A.md"] = "A3", ["B.md"] = "B2" }, notesOf(w))
+    end)
+
+    it("keeps a note whose folder changed only its case on GitHub", function()
+        local steps = breakEverywhere(function()
+            local w = synchronized({ ["Work/A.md"] = "a" }, { caseless = true })
+            push(w, { ["work/A.md"] = "a" })
+            return w
+        end, function(w, at)
+            w.sync()
+
+            assert.are.equal("a", w.read(NOTES .. "/work/A.md"), at)
+        end)
+        assert.is_true(steps > 5)
+    end)
+
+    it("takes another branch after a break on the first one", function()
+        local w = brokenAfterA()
+        push(w, { ["A.md"] = "A dev", ["B.md"] = "B dev" })
+
+        local result = w.sync({ branch = "dev" })
+
+        assert.are.same({}, result.modified)
+        assert.are.same({ ["A.md"] = "A dev", ["B.md"] = "B dev" }, notesOf(w))
+    end)
+
+    it("keeps the bookmarks of notes with the same text moved around a break", function()
+        local w = synchronized({ ["Old/A.md"] = "same", ["Old/B.md"] = "same" })
+        w.put(NOTES .. "/Old/B.sdr", "bookmarks")
+        push(w, { ["New/A.md"] = "same", ["New/B.md"] = "same" })
+        crash(w, "^rename " .. NOTES .. "/Old/B%.md")
+
+        w.sync()
+
+        assert.are.same({ ["New/A.md"] = "same", ["New/B.md"] = "same" }, notesOf(w))
+        assert.are.equal("bookmarks", w.read(NOTES .. "/New/B.sdr"))
+    end)
+
+    it("moves a note back when the first branch returns after a break in the switch", function()
+        local w = synchronized({ ["A.md"] = "same", ["K.md"] = "main text" })
+        w.put(NOTES .. "/A.sdr", "bookmarks")
+        push(w, { ["Sub/A.md"] = "same", ["K.md"] = "dev text" })
+        crash(w, "^write " .. MANIFEST .. ".bak", { branch = "dev" })
+        assert.are.equal("same", w.read(NOTES .. "/Sub/A.md"))
+        push(w, { ["A.md"] = "same", ["K.md"] = "main text" })
+
+        w.sync()
+
+        assert.are.same({ ["A.md"] = "same", ["K.md"] = "main text" }, notesOf(w))
+        assert.are.equal("bookmarks", w.read(NOTES .. "/A.sdr"))
+    end)
+
+    it("asks about another branch again after a break and a refusal", function()
+        local w = synchronized({ ["A.md"] = "same", ["K.md"] = "main text" })
+        push(w, { ["Sub/A.md"] = "same", ["K.md"] = "dev text" })
+        crash(w, "^meta moved ", { branch = "dev" })
+        w.accept = false
+        w.sync({ branch = "dev" })
+
+        local result = w.sync({ branch = "dev" })
+
+        assert.are.same({ kind = "declined" }, result.stop)
+        assert.are.equal("main text", w.read(NOTES .. "/K.md"))
+        assert.are.equal("main", w.manifest().branch)
+    end)
+
+    it("leaves no journal after a run that was cancelled or failed on one file", function()
+        local stops = {
+            function(w)
+                w.cancelAt = 2
+            end,
+            function(w)
+                w.github.errors[gitSha("B2")] = { kind = "http" }
+            end,
+        }
+        for _, stopping in ipairs(stops) do
+            local w = synchronized({ ["A.md"] = "A1", ["B.md"] = "B1" })
+            push(w, { ["A.md"] = "A2", ["B.md"] = "B2" })
+            stopping(w)
+
+            w.sync()
+
+            assert.is_truthy(indexOf(w.events, "write " .. JOURNAL))
+            assert.are.equal("A2", w.read(NOTES .. "/A.md"))
+            assert.are.equal("B1", w.read(NOTES .. "/B.md"))
+            assert.is_nil(w.read(JOURNAL))
+        end
+    end)
+
+    it("keeps the journal while the manifest cannot be written", function()
+        local w = synchronized({ ["A.md"] = "A1" })
+        push(w, { ["A.md"] = "A2" })
+        local isFull = true
+        w.refuse("writeFile", "No space left on device", function(path, text)
+            return isFull and path == MANIFEST .. ".bak" and text:find(gitSha("A2"), 1, true) ~= nil
+        end)
+
+        assert.are.equal("manifest", w.sync().stop.kind)
+        assert.are.equal("A2", w.read(NOTES .. "/A.md"))
+        assert.is_truthy(w.read(JOURNAL))
+
+        isFull = false
+        push(w, { ["A.md"] = "A3" })
+        local result = w.sync()
+
+        assert.are.same({}, result.modified)
+        assert.are.equal("A3", w.read(NOTES .. "/A.md"))
+        assert.is_nil(w.read(JOURNAL))
+    end)
+
+    for name, count in pairs({ ["one by one"] = 3, ["from an archive"] = 22 }) do
+        it("ends equal to GitHub wherever the break hits, receiving " .. name, function()
+            local first = { ["Moved.md"] = "moved", ["Gone.md"] = "gone" }
+            local second = { ["Sub/Moved.md"] = "moved", ["New.md"] = "new" }
+            local third = { ["Sub/Moved.md"] = "moved again" }
+            for index = 1, count do
+                local path = string.format("U%02d.md", index)
+                first[path], second[path], third[path] = "one " .. index, "two " .. index, "three " .. index
+            end
+
+            local steps = breakEverywhere(function()
+                local w = synchronized(first)
+                push(w, second)
+                return w
+            end, function(w, at)
+                push(w, third)
+
+                local result = w.sync()
+
+                assert.are.same({}, result.modified, at)
+                assert.are.same(third, notesOf(w), at)
+                assert.is_nil(w.read(JOURNAL), at)
+            end)
+            assert.is_true(steps > 20)
+        end)
+    end
+
+    it("stops before the first change when the journal cannot be written", function()
+        local w = synchronized({ ["A.md"] = "A1", ["Gone.md"] = "gone" })
+        push(w, { ["A.md"] = "A2" })
+        w.refuse("writeFile", "No space left on device", function(path)
+            return path == JOURNAL
+        end)
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, result.stop)
+        assert.are.same({ ["A.md"] = "A1", ["Gone.md"] = "gone" }, notesOf(w))
+    end)
+
+    it("flushes the journal to the disk before the first change of the notes", function()
+        local w = synchronized({ ["A.md"] = "A1", ["Gone.md"] = "gone" })
+        push(w, { ["A.md"] = "A2" })
+
+        w.sync()
+
+        local written = indexOf(w.events, "write " .. JOURNAL)
+        assert.are.equal("flush disk", w.events[written + 1])
+        assertOrder(w.events, "write " .. JOURNAL, "meta deleted " .. NOTES .. "/Gone.md")
+    end)
+
+    it("stops and keeps the journal when the manifest cannot catch up", function()
+        local w = brokenAfterA()
+        push(w, { ["A.md"] = "A3", ["B.md"] = "B2" })
+        local copies = 0
+        w.refuse("writeFile", "No space left on device", function(path)
+            local isCopy = path == MANIFEST .. ".bak"
+            copies = copies + (isCopy and 1 or 0)
+            return isCopy and copies == 1
+        end)
+
+        local result = w.sync()
+
+        assert.are.same({ kind = "manifest", detail = "No space left on device" }, result.stop)
+        assert.are.equal("A2", w.read(NOTES .. "/A.md"))
+        assert.is_truthy(w.read(JOURNAL))
+    end)
+
+    it("ends equal to GitHub after a second break at any step", function()
+        local third = { ["A.md"] = "A4", ["B.md"] = "B4" }
+        local steps = breakEverywhere(function()
+            local w = brokenAfterA()
+            push(w, { ["A.md"] = "A3", ["B.md"] = "B3" })
+            w.steps = 0
+            return w
+        end, function(w, at)
+            push(w, third)
+
+            local result = w.sync()
+
+            assert.are.same({}, result.modified, at)
+            assert.are.same(third, notesOf(w), at)
+        end)
+        assert.is_true(steps > 10)
+    end)
+
+    it("finishes a first run that broke at any step", function()
+        local notes = { ["A.md"] = "A1", ["Work/B.md"] = "B1" }
+        local steps = breakEverywhere(function()
+            local w = newWorld()
+            push(w, notes)
+            return w
+        end, function(w, at)
+            local result = w.sync()
+
+            assert.is_nil(result.stop, at)
+            assert.are.same(notes, notesOf(w), at)
+            assert.is_nil(w.read(JOURNAL), at)
+        end)
+        assert.is_true(steps > 5)
+    end)
+
+    it("ignores a journal that was cut short", function()
+        local w = brokenAfterA()
+        w.put(JOURNAL, w.read(JOURNAL):sub(1, -5))
+        push(w, { ["A.md"] = "A3", ["B.md"] = "B2" })
+
+        local result = w.sync()
+
+        assert.is_nil(result.stop)
+        assert.are.same({ "A.md" }, result.modified)
+        assert.are.same({ ["A.md"] = "A2", ["B.md"] = "B2" }, notesOf(w))
+        assert.is_nil(w.read(JOURNAL))
+    end)
+
+    it("receives a note after a break that also spoiled the manifest", function()
+        local w = brokenAfterA()
+        w.put(MANIFEST, "")
+        push(w, { ["A.md"] = "A3", ["B.md"] = "B2" })
+
+        local result = w.sync()
+
+        assert.are.same({}, result.modified)
+        assert.are.same({ ["A.md"] = "A3", ["B.md"] = "B2" }, notesOf(w))
+    end)
+
+    it("no longer skips a file that left LFS before the break", function()
+        local w = synchronized({ ["B.md"] = "B1" })
+        push(w, { ["A.md"] = LFS_POINTER, ["B.md"] = "B1" })
+        assert.are.same({ { path = "A.md", reason = "lfs" } }, w.sync().skipped)
+        push(w, { ["A.md"] = "A1", ["B.md"] = "B2" })
+        crash(w, "^blob " .. gitSha("B2"))
+        assert.are.equal("A1", w.read(NOTES .. "/A.md"))
+
+        local result = w.sync()
+
+        assert.are.same({}, result.skipped)
+        assert.are.same({ ["A.md"] = "A1", ["B.md"] = "B2" }, notesOf(w))
+    end)
+
+    it("leaves alone a note edited on the reader after the break", function()
+        local w = brokenAfterA()
+        w.put(NOTES .. "/A.md", "A2 edited")
+        push(w, { ["A.md"] = "A3", ["B.md"] = "B2" })
+
+        local result = w.sync()
+
+        assert.are.same({ "A.md" }, result.modified)
+        assert.are.equal("A2 edited", w.read(NOTES .. "/A.md"))
+        assert.are.equal(gitSha("A1"), w.manifest().files["A.md"])
     end)
 end)
 

@@ -78,13 +78,49 @@ local function saved(sync, job)
     return not ok and { kind = "manifest", detail = err } or nil
 end
 
+local function caughtUp(sync, manifest, text)
+    local journal = Manifest.parse(sync.fs.readFile(sync.manifestPath .. Manifest.JOURNAL))
+    local job, stop = { current = manifest, text = text, unchanged = text }, nil
+    if journal and manifest then
+        local files, twins = manifest.files, {}
+        for path in pairs(files) do
+            twins[sync.lower(path)] = true
+        end
+        for path, sha in pairs(journal.files) do
+            local isFree = files[path] ~= nil or not twins[sync.lower(path)]
+            if isFree and files[path] ~= sha and Blob.file(sync, manifest.notes .. "/" .. path) == sha then
+                record(manifest, path, sha)
+            end
+        end
+        stop = saved(sync, job)
+    end
+    return job.text, stop
+end
+
+local function announced(sync, job)
+    local current = job.current
+    local journal = { repo = current.repo, branch = current.branch, notes = current.notes, files = {}, lfs = {} }
+    for _, entry in ipairs(job.remote.selected) do
+        journal.files[entry.path] = entry.sha
+    end
+    local ok, err = sync.fs.writeFile(sync.manifestPath .. Manifest.JOURNAL, Manifest.serialize(journal))
+    if ok then
+        sync.fs.flushDisk()
+    end
+    return not ok and { kind = "manifest", detail = err } or nil
+end
+
 local function recalled(sync)
     local manifest, text, isBackup = Manifest.read(sync.fs, sync.manifestPath)
     local ok, err = true, nil
     if isBackup then
         ok, err = sync.fs.writeFile(sync.manifestPath, text)
     end
-    return manifest, text, not ok and { kind = "manifest", detail = err } or nil
+    local stop = not ok and { kind = "manifest", detail = err } or nil
+    if not stop then
+        text, stop = caughtUp(sync, manifest, text)
+    end
+    return manifest, text, stop
 end
 
 local function cleanup(fs, dir, pattern)
@@ -383,6 +419,10 @@ local function execute(sync, job, plan)
         end
     end
     local final = saved(sync, job)
+    local journal = sync.manifestPath .. Manifest.JOURNAL
+    if not final and sync.fs.mode(journal) then
+        sync.fs.remove(journal)
+    end
     if not final and job.renamed then
         sync.renamed(job.renamed)
         job.summary.renamed = job.renamed
@@ -867,7 +907,7 @@ local function receive(sync, job, manifest)
     else
         cleanup(fs, job.notes, NOTES_TEMPORARY)
         cleanup(fs, sync.cacheDir, CACHE_TEMPORARY)
-        stop = execute(sync, job, plan)
+        stop = plan.total > 0 and announced(sync, job) or execute(sync, job, plan)
         addLfs(job.summary, current)
     end
     return stop

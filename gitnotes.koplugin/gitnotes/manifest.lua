@@ -1,4 +1,4 @@
-local Manifest = { BACKUP = ".bak" }
+local Manifest = { BACKUP = ".bak", JOURNAL = ".new" }
 
 local VERSION = "gitnotes manifest 1"
 local HEADER = { "repo", "branch", "notes" }

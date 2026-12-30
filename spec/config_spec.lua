@@ -677,6 +677,7 @@ describe("config remove", function()
             config:setToken(folder, "ghp_" .. folder)
             w.write(config:manifestPath(folder), "gitnotes manifest 1\n")
             w.write(config:manifestPath(folder) .. ".bak", "gitnotes manifest 1\n")
+            w.write(config:manifestPath(folder) .. ".new", "gitnotes manifest 1\n")
             w.write(config:cachePath(folder) .. "/Work/Plan.md", "copy")
             w.write(config:notesPath(folder) .. "/Work/Plan.md", "# Plan")
         end
@@ -693,6 +694,7 @@ describe("config remove", function()
         assert.are.same({
             "remove settings/gitnotes.work.token",
             "remove settings/gitnotes.work.manifest.bak",
+            "remove settings/gitnotes.work.manifest.new",
             "remove settings/gitnotes.work.manifest",
             "purge data/cache/gitnotes/work",
             "remove settings/gitnotes.lua",
@@ -703,10 +705,12 @@ describe("config remove", function()
             { { repository = "artengin/obsidian", branch = "main", folder = "obsidian" } },
             w.settings.saved.repositories
         )
-        assert.are.same(
-            { "gitnotes.obsidian.manifest", "gitnotes.obsidian.manifest.bak", "gitnotes.obsidian.token" },
-            w.list(w.settingsDir)
-        )
+        assert.are.same({
+            "gitnotes.obsidian.manifest",
+            "gitnotes.obsidian.manifest.bak",
+            "gitnotes.obsidian.manifest.new",
+            "gitnotes.obsidian.token",
+        }, w.list(w.settingsDir))
         assert.are.same({ "obsidian" }, w.list(w.cache))
         assert.are.equal("# Plan", w.read(w.notes .. "/work/Work/Plan.md"))
     end)
@@ -731,6 +735,17 @@ describe("config remove", function()
         assert.are.equal(2, #w.settings.saved.repositories)
         assert.are.same({ "ghp_work" }, { config:token("work") })
         assert.are.equal("gitnotes manifest 1\n", w.read(config:manifestPath("work")))
+        assert.are.same({ "obsidian", "work" }, w.list(w.cache))
+    end)
+
+    it("keeps the entry when the journal cannot be removed", function()
+        w.refused.remove = function(path)
+            return path:find("%.new$") ~= nil
+        end
+
+        assert.are.same({ nil, "Permission denied" }, { config:remove("work") })
+
+        assert.are.same({ "work", "obsidian" }, config:folders())
         assert.are.same({ "obsidian", "work" }, w.list(w.cache))
     end)
 
